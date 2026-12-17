@@ -21,6 +21,7 @@ CONF_TOKEN = "token"
 
 PLATFORMS: list[str] = [
     "binary_sensor",
+    "button",
     "climate",
     "cover",
     "event",

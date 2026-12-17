@@ -4,8 +4,8 @@
 
 An aiohttp server at /ws that speaks the hub's frames: `{"id", "cmd", "args"}` in, `{"id", "ok", "data" | "err"}` out,
 `{"event", "data"}` pushed. It serves auth, ping, status, net.status, device.list (bare array, or pages once a
-`cursor` is sent), device.get, device.attr.set and zigbee.permit_join, with the hub's error texts. `calls` records the
-commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at
+`cursor` is sent), device.get, device.attr.set, zigbee.permit_join and hub.identify, with the hub's error texts. `calls`
+records the commands that change something (device.attr.set, zigbee.permit_join, hub.identify), as (cmd, args). `silent_cmds` get no reply at
 all; `error_cmds` are refused; `hold_cmds` are answered only when the test calls `release_held`, in any order.
 A successful auth answers `{"data": {"api_version": <api_version>}}`; with `api_version` None, a bare ok, as a hub from
 before the API contract does.
@@ -276,6 +276,9 @@ class FakeHub:
                 return {"err": "duration 0-254"}
             self.calls.append((cmd, args))
             return {}
+        if cmd == "hub.identify":
+            self.calls.append((cmd, args))
+            return {"data": {"sound": True, "led": False}}
         return {"err": "unknown cmd"}
 
     def _auth_ok(self) -> dict[str, Any]:

@@ -54,6 +54,7 @@ class HubInfo:
     target: str | None
     hostname: str | None
     host: str
+    identify: bool = False  # status "identify": the board has a speaker or an LED, so hub.identify can find it
 
 
 def _ieee_hex(ieee: Any) -> str | None:
@@ -169,6 +170,11 @@ class ZhacHub:
     async def async_permit_join(self, duration: int) -> None:
         """Open the network for `duration` seconds (0..254, the hub checks; 0 closes it)."""
         await self._request("zigbee.permit_join", {"duration": duration})
+
+    async def async_identify(self) -> None:
+        """Make the hub beep and blink its LED, so it can be found. Raises HubCommandError when the hub refuses (muted,
+        no speaker or LED), HubError when it cannot be reached."""
+        await self._request("hub.identify")
 
     # --- link: keepalive, reconnect -----------------------------------------------------------------------
 
@@ -289,6 +295,7 @@ class ZhacHub:
                 target=status.get("target"),
                 hostname=net.get("hostname"),
                 host=client.host,
+                identify=status.get("identify") is True,
             )
             listed: list[str] = []
             cursor = "0x0"

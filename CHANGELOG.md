@@ -58,5 +58,10 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
   once, after its BOOT button is held for 3 to 10 seconds within a minute; a hub without a usable button (the P4
   boards) says so and the card falls back to the token field. Needs a hub firmware with link-button pairing; not
   tested on hardware yet.
+- **An Identify button on the hub device** (Home Assistant's identify button class, in the hub's configuration entities):
+  pressing it makes the hub beep and blink its status LED for a few seconds, so you can find it. It shows only when the
+  hub offers it (a board with a speaker or an LED), and is unavailable while the hub is away. A hub that cannot (a muted
+  speaker and no LED) answers with its reason, which Home Assistant shows. Needs a hub firmware with the identify
+  command; not tested on hardware yet.
 - **CI** (GitHub Actions, on push and pull request): hassfest, HACS validation (category integration) and the test
   suite with `ruff check`.

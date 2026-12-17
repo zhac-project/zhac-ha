@@ -72,6 +72,7 @@ What a device becomes follows what it can do:
 | `select` | Choices from a list, such as an operating mode |
 | `text` | Free text settings |
 | `event` | Button and remote presses |
+| `button` | The hub's own Identify button (the hub beeps and blinks its LED, so you can find it), when the hub offers it |
 
 ### Button and remote presses
 

@@ -57,6 +57,7 @@ async def test_diagnostics_redacts_token_and_ieee(
         "target": "esp32s31",
         "hostname": "zhac-test",
         "host": REDACTED,
+        "identify": False,
         "connected": True,
     }
     door, lamp = sorted(diagnostics["devices"], key=lambda device: device["name"])
