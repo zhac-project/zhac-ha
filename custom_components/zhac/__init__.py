@@ -3,7 +3,7 @@
 """ZHAC: Home Assistant integration for the ZHAC Zigbee hub (WebSocket API)."""
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
@@ -94,12 +94,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool
     )
 
     @callback
-    def _device_changed(kind: str, ieee_hex: str) -> None:
-        if kind == "removed":
-            registry = dr.async_get(hass)
-            if device := registry.async_get_device_by_identifier((DOMAIN, ieee_hex), entry.entry_id):
+    def _remove_stale_devices() -> None:
+        """Remove this entry's devices that are neither the hub nor one it has now."""
+        registry = dr.async_get(hass)
+        on_the_hub = _identifiers_on_the_hub(hub)
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+            if device.identifiers.isdisjoint(on_the_hub):
                 registry.async_remove_device(device.id)
 
+    @callback
+    def _device_changed(kind: str, _ieee_hex: str) -> None:
+        if kind == "removed":
+            _remove_stale_devices()
+
+    _remove_stale_devices()  # also those removed while Home Assistant was away
     entry.async_on_unload(hub.add_device_listener(_device_changed))
     entry.async_on_unload(hub.add_auth_failed_listener(lambda: entry.async_start_reauth(hass)))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -108,3 +116,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool
 
 async def async_unload_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ZhacConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """The delete button of a device: for one the hub no longer has, never for the hub itself or one it has."""
+    if entry.state is ConfigEntryState.LOADED:
+        return device.identifiers.isdisjoint(_identifiers_on_the_hub(entry.runtime_data))
+    # Nothing tells what an unloaded hub has: a device it still has comes back at the next setup.
+    return (DOMAIN, entry.unique_id) not in device.identifiers
+
+
+def _identifiers_on_the_hub(hub: ZhacHub) -> set[tuple[str, str]]:
+    """The device registry identifiers of the hub itself and of every device it has now."""
+    assert hub.info is not None  # async_start read it
+    return {(DOMAIN, hub.info.mac), *((DOMAIN, ieee_hex) for ieee_hex in hub.devices)}

@@ -13,8 +13,10 @@ from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.zhac import async_remove_config_entry_device
 from custom_components.zhac.const import CONF_TOKEN, DOMAIN
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations", "unload_entries")
@@ -155,6 +157,47 @@ async def test_removed_device_is_deleted_from_the_device_registry(
     await until(lambda: registry.async_get_device_by_identifier((DOMAIN, HEX_A), config_entry.entry_id) is None)
     assert registry.async_get_device_by_identifier((DOMAIN, HEX_B), config_entry.entry_id) is not None
     assert registry.async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id) is not None
+
+
+async def test_a_device_removed_while_home_assistant_was_away_is_deleted_at_setup(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp")
+    fake_hub.devices[IEEE_B] = device_row(IEEE_B, "Plug")
+    await setup_entry(config_entry)
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    plug = devices.async_get_device_by_identifier((DOMAIN, HEX_B), config_entry.entry_id)
+    assert plug is not None and er.async_entries_for_device(entities, plug.id)
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+    del fake_hub.devices[IEEE_B]  # removed on the hub while Home Assistant was away
+    await setup_entry(config_entry)
+    assert devices.async_get(plug.id) is None
+    assert not er.async_entries_for_device(entities, plug.id, include_disabled_entities=True)
+    assert devices.async_get_device_by_identifier((DOMAIN, HEX_A), config_entry.entry_id) is not None
+    assert devices.async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id) is not None
+
+
+async def test_only_a_device_the_hub_no_longer_has_can_be_deleted(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp")
+    await setup_entry(config_entry)
+    assert config_entry.supports_remove_device
+    devices = dr.async_get(hass)
+    lamp = devices.async_get_device_by_identifier((DOMAIN, HEX_A), config_entry.entry_id)
+    hub_device = devices.async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id)
+    assert lamp is not None and hub_device is not None
+    stale = devices.async_get_or_create(config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, HEX_B)})
+
+    assert await async_remove_config_entry_device(hass, config_entry, stale)  # not on the hub
+    assert not await async_remove_config_entry_device(hass, config_entry, lamp)
+    assert not await async_remove_config_entry_device(hass, config_entry, hub_device)
+
+    # With the hub not loaded nothing tells what it has: a device comes back at the next setup if it is still there.
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert await async_remove_config_entry_device(hass, config_entry, lamp)
+    assert not await async_remove_config_entry_device(hass, config_entry, hub_device)
 
 
 async def test_permit_join_service_sends_duration(
