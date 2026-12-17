@@ -1,0 +1,239 @@
+# SPDX-FileCopyrightText: 2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: Apache-2.0
+"""HubClient against the fake hub: sign-in, requests, replies, pushes, a dropped socket."""
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Any
+
+import aiohttp
+import pytest
+from fake_hub import FakeHub
+
+from custom_components.zhac.api import AuthFailed, HubClient, HubCommandError, HubError
+
+ConnectFn = Callable[..., Coroutine[Any, Any, HubClient]]
+
+IEEE_A = "0x00124B0001000001"
+IEEE_B = "0x00124B0001000002"
+IEEE_C = "0x00124B0001000003"
+
+
+def device(ieee: str, name: str = "Lamp") -> dict[str, Any]:
+    """A device.get-shaped row: what the hub keeps for one device."""
+    return {
+        "ieee": ieee,
+        "name": name,
+        "vendor": "IKEA",
+        "model": "LED1545G12",
+        "offline": False,
+        "exposes": [{"name": "state", "type": "binary", "access": 7}],
+        "attrs": {"state": True},
+    }
+
+
+@pytest.fixture
+async def connect(session: aiohttp.ClientSession, fake_hub: FakeHub) -> AsyncIterator[ConnectFn]:
+    """connect(token="") builds a HubClient on the fake hub and connects it; every client is closed at the end."""
+    clients: list[HubClient] = []
+
+    async def _connect(token: str = "") -> HubClient:
+        client = HubClient(session, fake_hub.host, fake_hub.port, token)
+        clients.append(client)
+        await client.connect()
+        return client
+
+    yield _connect
+    for client in clients:
+        await client.close()
+
+
+async def wait_for(event: asyncio.Event) -> None:
+    await asyncio.wait_for(event.wait(), 2)
+
+
+async def test_auth_ok_with_token(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.token = "s3cret"
+    client = await connect("s3cret")
+    assert client.connected
+    # signed in: a command other than auth is answered
+    assert (await client.request("status"))["sku"] == "wired"
+
+
+async def test_auth_failed_raises(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.token = "s3cret"
+    with pytest.raises(AuthFailed, match="auth failed"):
+        await connect("wrong")
+
+
+async def test_signin_off_empty_token_ok(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    assert fake_hub.token is None
+    client = await connect("")
+    assert client.connected
+    await client.request("ping")
+
+
+async def test_connect_refused_raises_hub_error(session: aiohttp.ClientSession, unused_tcp_port: int) -> None:
+    client = HubClient(session, "127.0.0.1", unused_tcp_port)
+    with pytest.raises(HubError):
+        await client.connect()
+    assert not client.connected
+
+
+async def test_request_returns_data(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.devices[IEEE_A] = device(IEEE_A)
+    client = await connect()
+    assert await client.request("device.get", {"ieee": IEEE_A}) == fake_hub.devices[IEEE_A]
+    assert (await client.request("net.status"))["mac"] == "aa:bb:cc:dd:ee:ff"
+
+
+async def test_request_without_data_returns_the_rest_of_the_reply(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    pong = await client.request("ping")
+    assert pong["pong"] is True
+    assert isinstance(pong["uptime_s"], int)
+    assert "id" not in pong
+    assert "ok" not in pong
+    assert await client.request("zigbee.permit_join", {"duration": 60}) == {}
+
+
+async def test_error_reply_raises_with_text(connect: ConnectFn) -> None:
+    client = await connect()
+    with pytest.raises(HubCommandError, match="bad ieee") as err:
+        await client.request("device.get", {"ieee": "nope"})
+    assert str(err.value) == "bad ieee"
+    assert client.connected  # an error reply does not drop the socket
+
+
+async def test_request_timeout_raises(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    fake_hub.silent_cmds.add("status")
+    with pytest.raises(HubError, match="status"):
+        await client.request("status", timeout=0.1)
+    # the timed-out request leaves nothing behind: the next one is answered
+    assert client.connected
+    await client.request("ping")
+
+
+async def test_push_listener_gets_event_and_data(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    got: list[tuple[str, Any]] = []
+    seen = asyncio.Event()
+
+    def on_push(event: str, data: Any) -> None:
+        got.append((event, data))
+        seen.set()
+
+    remove = client.add_push_listener(on_push)
+    await fake_hub.push("device_update", {"ieee": IEEE_A, "attrs": {"state": False}})
+    await wait_for(seen)
+    assert got == [("device_update", {"ieee": IEEE_A, "attrs": {"state": False}})]
+
+    remove()
+    remove()  # twice is fine
+    seen.clear()
+    await fake_hub.push("device_update", {})
+    await client.request("ping")  # the push came first on the wire, so it has been read by now
+    assert len(got) == 1
+
+
+async def test_push_listener_error_does_not_stop_the_others(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    seen = asyncio.Event()
+
+    def broken(event: str, data: Any) -> None:
+        raise RuntimeError("listener bug")
+
+    client.add_push_listener(broken)
+    client.add_push_listener(lambda event, data: seen.set())
+    await fake_hub.push("x", None)
+    await wait_for(seen)
+    assert (await client.request("ping"))["pong"]  # the reader survived
+
+
+async def test_push_reaches_a_client_signed_in_with_a_token(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.token = "s3cret"
+    client = await connect("s3cret")
+    seen = asyncio.Event()
+    client.add_push_listener(lambda event, data: seen.set())
+    await fake_hub.push("x", None)
+    await wait_for(seen)
+
+
+async def test_close_listener_called_when_hub_drops(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    dropped = asyncio.Event()
+    client.add_close_listener(dropped.set)
+    await fake_hub.drop_clients()
+    await wait_for(dropped)
+    assert not client.connected
+    with pytest.raises(HubError):
+        await client.request("ping")
+
+
+async def test_pending_request_fails_when_hub_drops(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    fake_hub.silent_cmds.add("status")
+    pending = asyncio.create_task(client.request("status"))
+    await asyncio.sleep(0.05)
+    await fake_hub.drop_clients()
+    with pytest.raises(HubError, match="closed"):
+        await asyncio.wait_for(pending, 2)
+
+
+async def test_close_listener_not_called_on_close(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    called: list[bool] = []
+    client.add_close_listener(lambda: called.append(True))
+    await client.close()
+    assert not client.connected
+    assert called == []
+
+
+async def test_reconnect_keeps_the_listeners(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    dropped = asyncio.Event()
+    client.add_close_listener(dropped.set)
+    await fake_hub.drop_clients()
+    await wait_for(dropped)
+    await client.connect()
+    assert client.connected
+    dropped.clear()
+    await fake_hub.drop_clients()
+    await wait_for(dropped)
+
+
+async def test_device_list_pages_follow_the_cursor(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    for ieee in (IEEE_C, IEEE_A, IEEE_B):
+        fake_hub.devices[ieee] = device(ieee)
+    fake_hub.page_size = 2
+    client = await connect()
+
+    rows = await client.request("device.list")
+    assert [r["ieee"] for r in rows] == [IEEE_A, IEEE_B, IEEE_C]
+    assert "exposes" not in rows[0]
+
+    page = await client.request("device.list", {"cursor": "0x0"})
+    assert [r["ieee"] for r in page["items"]] == [IEEE_A, IEEE_B]
+    assert page["next_cursor"] == IEEE_B
+    page = await client.request("device.list", {"cursor": page["next_cursor"]})
+    assert [r["ieee"] for r in page["items"]] == [IEEE_C]
+    assert "next_cursor" not in page
+
+
+async def test_attr_set_is_recorded_and_queued_for_marked_devices(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.devices[IEEE_A] = device(IEEE_A)
+    fake_hub.devices[IEEE_B] = device(IEEE_B)
+    fake_hub.queued_ieee.add(IEEE_B)
+    client = await connect()
+
+    assert await client.request("device.attr.set", {"ieee": IEEE_A, "key": "state", "value": True}) == {}
+    assert await client.request("device.attr.set", {"ieee": IEEE_B, "values": {"state": False}}) == {
+        "status": "queued"
+    }
+    with pytest.raises(HubCommandError, match="device not found"):
+        await client.request("device.attr.set", {"ieee": IEEE_C, "key": "state", "value": True})
+    assert fake_hub.calls == [
+        ("device.attr.set", {"ieee": IEEE_A, "key": "state", "value": True}),
+        ("device.attr.set", {"ieee": IEEE_B, "values": {"state": False}}),
+    ]

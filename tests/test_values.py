@@ -67,7 +67,8 @@ DIMMER_100 = [
 ]
 TRV = [
     {"name": "local_temperature", "type": "numeric", "access": 1, "unit": "°C"},
-    {"name": "current_heating_setpoint", "type": "numeric", "access": 3, "unit": "°C", "value_min": 5, "value_max": 35},
+    {"name": "current_heating_setpoint", "type": "numeric", "access": 3, "unit": "°C",
+     "value_min": 5, "value_max": 35},
     {"name": "system_mode", "type": "enum", "access": 3, "values": ["off", "heat", "auto", "emergency_heating"]},
     {"name": "preset", "type": "enum", "access": 3, "values": ["none", "manual", "schedule"]},
     {"name": "running_state", "type": "enum", "access": 1, "values": ["idle", "heat"]},

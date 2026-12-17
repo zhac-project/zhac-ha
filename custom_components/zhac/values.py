@@ -14,8 +14,9 @@ Value shapes the hub takes over `device.attr.set` (device_cmd_json.cpp `device_c
 a float or a string; an object or an array only as its JSON text. So a colour is a string, never a list:
 `color_xy` "x,y" (CIE 1931) and `color_hs` "h,s" (0-360, 0-100), `parse_pair` in _shared.cpp (`tz_color`).
 
-Home Assistant words: brightness 0-255, colour temperature in kelvin (the hub's is mireds; both ways floor(1e6 / x), as HA's util),
-cover position and tilt 0-100 (the hub's range is the expose's: position_closed..position_open, tilt_min..tilt_max).
+Home Assistant words: brightness 0-255, colour temperature in kelvin (the hub's is mireds; both ways
+floor(1e6 / x), as HA's util), cover position and tilt 0-100 (the hub's range is the expose's:
+position_closed..position_open, tilt_min..tilt_max).
 
 Roles are the keys of `EntitySpec.keys` (mapping.py); a role a spec does not have is a ValueError.
 """
@@ -70,7 +71,7 @@ def _text(value: Any) -> str | None:
 def _command_value(text: str) -> int | float | bool | str:
     """command_value_json: a payload is a number, true / false, or else a string (control characters dropped)."""
     if not isinstance(text, str):
-        raise ValueError(f"expected text, got {text!r}")
+        raise ValueError(f"expected text, got {text!r}")  # noqa: TRY004  (a ValueError, as every bad value here)
     s = text.strip()
     if (n := _number(s)) is not None:
         return n
@@ -121,7 +122,7 @@ def _percent(value: Any, lo: float, hi: float) -> int | None:
     return min(max(round(100 * (n - lo) / (hi - lo)), 0), 100)
 
 
-def _ranged(percent: int | float, lo: float, hi: float) -> int:
+def _ranged(percent: float, lo: float, hi: float) -> int:
     return round(lo + min(max(percent, 0), 100) / 100 * (hi - lo))
 
 
