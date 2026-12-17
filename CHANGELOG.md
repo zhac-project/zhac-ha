@@ -56,8 +56,10 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
 - **Set up with the hub's button**: with sign-in on, the setup card offers "Press the button on the hub" besides
   entering the token (also for discovery and for a new token after the password changed). The hub hands the token over
   once, after its BOOT button is held for 3 to 10 seconds within a minute; a hub without a usable button (the P4
-  boards) says so and the card falls back to the token field. Needs a hub firmware with link-button pairing; not
-  tested on hardware yet.
+  boards, or a firmware from before this) goes straight to the token field. The card reads the hub's public status
+  first, so choosing costs no refused sign-in toward the hub's lockout. If another device is already waiting for the
+  hub's button the card says so ("Don't press it"), and a lockout or a refused address have their own texts. Needs a
+  hub firmware with link-button pairing; not tested on hardware yet.
 - **An Identify button on the hub device** (Home Assistant's identify button class, in the hub's configuration entities):
   pressing it makes the hub beep and blink its status LED for a few seconds, so you can find it. It shows only when the
   hub offers it (a board with a speaker or an LED), and is unavailable while the hub is away. A hub that cannot (a muted

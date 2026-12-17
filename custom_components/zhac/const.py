@@ -5,6 +5,7 @@
 DOMAIN = "zhac"
 DEFAULT_PORT = 80
 WS_PATH = "/ws"
+STATUS_PATH = "/api/status"  # public REST: what the sign-in page needs (auth_enabled, pair_button)
 PAIR_PATH = "/api/auth/pair"  # public REST: POST asks, GET <request_id> collects the token (hub: auth.cpp)
 SUPPORTED_API_MAJOR = 1  # the hub API major this integration speaks (zhac-wired-core docs/API_CONTRACT.md)
 

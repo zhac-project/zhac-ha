@@ -26,12 +26,11 @@ from typing import Any
 
 import aiohttp
 
-from .const import DEFAULT_PORT, PAIR_PATH, REQUEST_TIMEOUT_S, SUPPORTED_API_MAJOR, WS_PATH
+from .const import DEFAULT_PORT, PAIR_PATH, REQUEST_TIMEOUT_S, STATUS_PATH, SUPPORTED_API_MAJOR, WS_PATH
 
 _LOGGER = logging.getLogger(__name__)
 
 _AUTH_ERRORS = ("auth failed", "auth required")
-_PAIR_ID = re.compile(r"[0-9a-f]{32}")
 _PAIR_ID = re.compile(r"[0-9a-f]{32}")  # the hub's request id; it goes into a URL, so nothing else is accepted
 _API_VERSION = re.compile(r"([0-9]{1,6})\.[0-9]+")  # the major is capped so that int() never meets a huge number
 
@@ -54,6 +53,18 @@ class PairUnavailable(HubError):
 
 class PairExpired(HubError):
     """The hub's minute ran out before anyone held its button."""
+
+
+class PairRefused(HubError):
+    """The hub refused to pair; `reason` is the config flow's error key: pair_busy, too_many_attempts or cross_site.
+
+    `pair_busy` is not this client's request: another device is waiting for the hub's button, so the owner must not
+    press it.
+    """
+
+    def __init__(self, reason: str, text: str) -> None:
+        super().__init__(text)
+        self.reason = reason
 
 
 # ponytail: the config flow reports this as cannot_connect (a HubError); a message of its own once a major 2 exists.
@@ -230,6 +241,25 @@ class HubClient:
             _LOGGER.exception("listener %r failed", cb)
 
 
+_PAIR_REFUSALS = {409: "pair_busy", 429: "too_many_attempts", 403: "cross_site"}  # status -> the flow's error key
+
+
+async def async_hub_status(session: aiohttp.ClientSession, host: str, port: int = DEFAULT_PORT) -> dict[str, Any]:
+    """The hub's public `GET /api/status`: what its sign-in page needs (`auth_enabled`, `pair_button`), asked without a
+    token, so a refused sign-in is not counted against this address. Raises HubError."""
+    try:
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
+        async with session.get(f"http://{host}:{port}{STATUS_PATH}", timeout=timeout) as resp:
+            body = await resp.json(content_type=None) if resp.status == 200 else None
+    except TimeoutError:  # before OSError: it is one
+        raise HubError(f"status: no answer in {REQUEST_TIMEOUT_S} s") from None
+    except (aiohttp.ClientError, OSError, ValueError) as err:
+        raise HubError(f"status: {err!r}") from err
+    if not isinstance(body, dict):
+        raise HubError("status: the hub's answer is not what a ZHAC hub says")
+    return body
+
+
 async def _pair_call(session: aiohttp.ClientSession, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
     """One of the hub's pairing calls: its JSON answer. 501 is PairUnavailable, any other non-200 a HubError."""
     async with session.request(method, url, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S), **kwargs) as resp:
@@ -241,7 +271,12 @@ async def _pair_call(session: aiohttp.ClientSession, method: str, url: str, **kw
         if resp.status != 200:
             error = answer.get("error")  # the hub's fixed texts: no_button, pair_busy, unknown_request, ...
             text = f"pair: {str(error)[:60] if isinstance(error, str) and error else f'HTTP {resp.status}'}"
-            raise PairUnavailable(text) if resp.status == 501 else HubError(text)
+            # 501: this board has no button. 404/405 on the ask: a firmware from before the pairing routes.
+            if resp.status == 501 or (method == "POST" and resp.status in (404, 405)):
+                raise PairUnavailable(text)
+            if reason := _PAIR_REFUSALS.get(resp.status):
+                raise PairRefused(reason, text)
+            raise HubError(text)
         if not answer:
             raise HubError("pair: the hub's answer is not what a ZHAC hub says")
         return answer

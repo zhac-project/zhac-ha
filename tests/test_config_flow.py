@@ -333,15 +333,55 @@ async def test_pair_flow_expired_aborts(hass: HomeAssistant, fake_hub: FakeHub) 
     assert not hass.config_entries.async_entries(DOMAIN)
 
 
-async def test_pair_flow_hub_without_button_falls_back_to_the_token_form(
+async def sign_in_hub_menu(hass: HomeAssistant, fake_hub: FakeHub) -> str:
+    """The user flow on a hub with sign-in on and no token typed; the flow id of its menu."""
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    assert result["type"] is FlowResultType.MENU
+    return flow_id
+
+
+async def test_user_flow_hub_without_a_button_goes_straight_to_the_token_form(
     hass: HomeAssistant, fake_hub: FakeHub
 ) -> None:
     fake_hub.token = "secret"
-    fake_hub.pair_button = False
+    fake_hub.pair_button = False  # the public status says so: no menu with a button that is not there
     flow_id = await start_user_flow(hass)
-    await hass.config_entries.flow.async_configure(
+    result = await hass.config_entries.flow.async_configure(
         flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
     )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    assert not result["errors"]
+    assert fake_hub.pair_calls == []
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_TOKEN: "secret"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_user_flow_on_a_firmware_from_before_pairing_goes_straight_to_the_token_form(
+    hass: HomeAssistant, fake_hub: FakeHub
+) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_routes = False  # its status has no pair_button, and the pairing routes are not there
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    assert not result["errors"]
+    assert fake_hub.pair_calls == []
+
+
+@pytest.mark.parametrize("status", [501, 405, 404])
+async def test_pair_flow_a_hub_that_cannot_pair_falls_back_to_the_token_form(
+    hass: HomeAssistant, fake_hub: FakeHub, status: int
+) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_refusal = (status, "no_button")  # the status said there was a button; the ask finds none
+    flow_id = await sign_in_hub_menu(hass, fake_hub)
     result = await press_button(hass, flow_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "token"
@@ -351,17 +391,76 @@ async def test_pair_flow_hub_without_button_falls_back_to_the_token_form(
     assert result["data"][CONF_TOKEN] == "secret"
 
 
-async def test_pair_flow_a_busy_or_unreachable_hub_is_cannot_connect(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+async def test_pair_flow_a_busy_hub_says_another_device_is_waiting(hass: HomeAssistant, fake_hub: FakeHub) -> None:
     fake_hub.token = "secret"
-    fake_hub.pair_busy = True
-    flow_id = await start_user_flow(hass)
-    await hass.config_entries.flow.async_configure(
-        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
-    )
+    fake_hub.pair_busy = True  # someone else's request holds the hub's one slot, and its LED blinks
+    flow_id = await sign_in_hub_menu(hass, fake_hub)
     result = await press_button(hass, flow_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "token"
+    assert result["errors"] == {"base": "pair_busy"}  # not "couldn't connect": the owner must not press the button
+
+
+@pytest.mark.parametrize(("status", "error"), [(429, "too_many_attempts"), (403, "cross_site")])
+async def test_pair_flow_a_refusing_hub_has_its_own_error(
+    hass: HomeAssistant, fake_hub: FakeHub, status: int, error: str
+) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_refusal = (status, error)
+    flow_id = await sign_in_hub_menu(hass, fake_hub)
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+
+
+async def test_pair_flow_a_lockout_while_waiting_has_its_own_error(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_script = ["pending"]
+    fake_hub.pair_poll_refusal = (429, "too_many_attempts")  # failures of others from this address
+    flow_id = await sign_in_hub_menu(hass, fake_hub)
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "too_many_attempts"}
+
+
+async def test_pair_flow_an_unreachable_hub_is_cannot_connect(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    flow_id = await sign_in_hub_menu(hass, fake_hub)
+    await fake_hub.stop()
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_the_menu_costs_no_refused_sign_in(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    """Each refused sign-in counts toward the hub's lockout of this address (5 in a minute): the menu must not try."""
+    fake_hub.token = "secret"
+    await sign_in_hub_menu(hass, fake_hub)  # the user step
+    assert fake_hub.refused_sign_ins == []
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=zeroconf_info(fake_hub)
+    )
+    assert result["step_id"] == "zeroconf_confirm"  # the discovery found sign-in on
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: ""})
+    assert result["type"] is FlowResultType.MENU
+    assert fake_hub.refused_sign_ins == []  # nor did the discovery card, which asked the status first
+
+
+async def test_reauth_on_a_hub_without_a_button_goes_to_the_token_form_without_a_refused_sign_in(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry
+) -> None:
+    fake_hub.token = "new-token"
+    fake_hub.pair_button = False
+    config_entry.add_to_hass(hass)
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: ""})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    assert fake_hub.refused_sign_ins == []
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "new-token"})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data[CONF_TOKEN] == "new-token"
 
 
 async def test_pair_flow_closed_while_waiting_cancels_the_wait(hass: HomeAssistant, fake_hub: FakeHub) -> None:

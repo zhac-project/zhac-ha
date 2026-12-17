@@ -6,8 +6,10 @@ The flow only signs in and asks the hub for its MAC (`net.status`): that is the 
 changes address is the same entry. It never reads the hub's devices; setup does.
 
 A hub with sign-in on needs its token. Where none was typed (the user step, the discovery card, the reauth card) the
-flow offers a menu: type the token, or press the hub's button (api.async_pair), after which the hub hands the token over
-and the flow signs in with it as if it had been typed.
+flow asks the hub's public status whether sign-in is on, which costs no refused sign-in (each counts toward the hub's
+lockout of this address), and then offers a menu: type the token, or press the hub's button (api.async_pair), after
+which the hub hands the token over and the flow signs in with it as if it had been typed. The button is offered only
+when the hub says it has one.
 """
 
 import asyncio
@@ -23,7 +25,16 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .api import AuthFailed, HubClient, HubError, PairExpired, PairUnavailable, async_pair
+from .api import (
+    AuthFailed,
+    HubClient,
+    HubError,
+    PairExpired,
+    PairRefused,
+    PairUnavailable,
+    async_hub_status,
+    async_pair,
+)
 from .const import CONF_TOKEN, DEFAULT_PORT, DOMAIN
 
 PAIR_POLL_S = 1.0  # between two looks at the hub's answer
@@ -71,17 +82,20 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         self._port = DEFAULT_PORT
         self._name = ""  # what a discovered hub is called in the list and on the confirm card
         self._needs_token = False  # a discovered hub with sign-in on
+        self._pair_button = False  # the hub's public status says it has a button to press
         self._pair_task: asyncio.Task[str] | None = None  # async_pair, while the hub waits for its button
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             host, port, token = user_input[CONF_HOST].strip(), user_input[CONF_PORT], _token(user_input)
+            self._host, self._port, self._name = host, port, host
             try:
+                if not token and await self._async_sign_in_is_on():  # none typed: the button or the token
+                    return await self.async_step_auth_method()
                 mac, hostname = await _async_probe(self.hass, host, port, token)
             except AuthFailed:
-                if not token:  # sign-in is on and none was typed: the button or the token
-                    self._host, self._port, self._name = host, port, host
+                if not token:  # turned on since the status was read
                     return await self.async_step_auth_method()
                 errors["base"] = "invalid_auth"
             except HubError:
@@ -104,15 +118,17 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         # recognised by the address; one with sign-in off by its MAC, which also follows it to a new address.
         self._async_abort_entries_match({CONF_HOST: self._host})
         try:
-            mac, hostname = await _async_probe(self.hass, self._host, self._port, "")
+            if await self._async_sign_in_is_on():
+                self._needs_token = True
+            else:
+                mac, hostname = await _async_probe(self.hass, self._host, self._port, "")
+                await self.async_set_unique_id(format_mac(mac))
+                self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
+                self._name = hostname or self._host
         except AuthFailed:
             self._needs_token = True
         except HubError:
             return self.async_abort(reason="cannot_connect")
-        else:
-            await self.async_set_unique_id(format_mac(mac))
-            self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
-            self._name = hostname or self._host
         self.context["title_placeholders"] = {"name": self._name}
         return await self.async_step_zeroconf_confirm()
 
@@ -121,6 +137,9 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             token = _token(user_input)
             try:
+                if not token and await self._async_sign_in_is_on():
+                    self._needs_token = True  # on at the discovery, or turned on since
+                    return await self.async_step_auth_method()
                 mac, hostname = await _async_probe(self.hass, self._host, self._port, token)
             except AuthFailed:
                 self._needs_token = True  # sign-in was turned on since the discovery: ask for the token
@@ -149,6 +168,8 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             token = _token(user_input)
             try:
+                if not token and await self._async_sign_in_is_on():
+                    return await self.async_step_auth_method()
                 mac, hostname = await _async_probe(self.hass, self._host, self._port, token)
             except AuthFailed:
                 if not token:
@@ -165,8 +186,19 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def _async_sign_in_is_on(self) -> bool:
+        """Whether the hub's public status says sign-in is on (no sign-in is tried, so none is counted as refused).
+
+        Also learns whether the hub has a button to press. Raises HubError.
+        """
+        status = await async_hub_status(async_get_clientsession(self.hass), self._host, self._port)
+        self._pair_button = status.get("pair_button") is True
+        return status.get("auth_enabled") is True
+
     async def async_step_auth_method(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """The hub has sign-in on and no token was typed: press the hub's button, or enter the token."""
+        if not self._pair_button:  # no button on this hub, or a firmware from before it: the token it is
+            return self._show_token_form()
         return self.async_show_menu(
             step_id="auth_method", menu_options=["pair", "token"], description_placeholders={"name": self._name}
         )
@@ -214,6 +246,8 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
             return self._show_token_form({"base": "no_button"})  # this hub has none: the token it is
         except PairExpired:
             return self.async_abort(reason="pair_expired")
+        except PairRefused as err:  # busy: another device is waiting for the button, so the owner must not press it
+            return self._show_token_form({"base": err.reason})
         except HubError:
             return self._show_token_form({"base": "cannot_connect"})
         try:

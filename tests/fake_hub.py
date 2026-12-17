@@ -15,6 +15,10 @@ The hub's two public REST routes for pairing with its button (auth.cpp) are serv
 with sign-in off (`token` None) `{"ok": true, "auth": false}`. Each poll answers the next status of `pair_script`
 ("pending", "approved", "expired"; the last one repeats); "approved" carries `pair_token` (default: the hub's token)
 once, after which the id is unknown (404). `pair_calls` records ("POST", body) and ("GET", request_id).
+`pair_refusal` (status, error) makes the POST answer that instead (429 too_many_attempts, 403 cross_site);
+`pair_poll_refusal` does the same for every poll after the first; `pair_routes` False is a firmware from before
+the pairing routes (405 on the POST, 404 on a poll, no `pair_button` in the status). The public `GET /api/status`
+tells what the sign-in page needs: `auth_enabled` and `pair_button`; `status_reads` counts it.
 
 Not modelled: the 5 s sign-in deadline and the three-client limit.
 """
@@ -124,6 +128,10 @@ class FakeHub:
         self.refused_sign_ins: list[float] = []  # time.monotonic() of each auth refused for its token
         self.pair_button = True  # the board has the pairing button; False: 501 no_button
         self.pair_busy = False  # a request is already open: 409 pair_busy
+        self.pair_refusal: tuple[int, str] | None = None  # the POST is refused with this status and error
+        self.pair_poll_refusal: tuple[int, str] | None = None  # every poll after the first is
+        self.pair_routes = True  # False: a firmware from before the pairing routes
+        self.status_reads = 0  # the public GET /api/status
         self.pair_script: list[str] = ["approved"]  # the status each poll answers, in order; the last one repeats
         self.pair_token: str | None = None  # what "approved" hands out; None: the hub's own token
         self.pair_calls: list[tuple[str, Any]] = []  # ("POST", body) and ("GET", request_id)
@@ -164,6 +172,7 @@ class FakeHub:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_get("/ws", self._handle_ws)
+        app.router.add_get("/api/status", self._rest_status)
         app.router.add_post("/api/auth/pair", self._pair_start)
         app.router.add_get("/api/auth/pair/{request_id}", self._pair_poll)
         self._runner = web.AppRunner(app)
@@ -199,8 +208,20 @@ class FakeHub:
         """Close every socket from the hub's side."""
         await asyncio.gather(*(ws.close() for ws in list(self._clients)))
 
+    async def _rest_status(self, request: web.Request) -> web.Response:
+        """What the hub answers without a token: the sign-in page's facts."""
+        self.status_reads += 1
+        body: dict[str, Any] = {"sku": "wired", "auth_enabled": self.token is not None, "auth_setup_required": False}
+        if self.pair_routes:
+            body["pair_button"] = self.pair_button
+        return web.json_response(body)
+
     async def _pair_start(self, request: web.Request) -> web.Response:
         self.pair_calls.append(("POST", await request.json()))
+        if not self.pair_routes:
+            return web.Response(status=405, text="405: Method Not Allowed")
+        if self.pair_refusal:
+            return web.json_response({"error": self.pair_refusal[1]}, status=self.pair_refusal[0])
         if self.token is None:
             return web.json_response({"ok": True, "auth": False})
         if not self.pair_button:
@@ -214,6 +235,10 @@ class FakeHub:
     async def _pair_poll(self, request: web.Request) -> web.Response:
         request_id = request.match_info["request_id"]
         self.pair_calls.append(("GET", request_id))
+        if not self.pair_routes:
+            return web.Response(status=404, text="404: Not Found")
+        if self.pair_poll_refusal and self._pair_polls:
+            return web.json_response({"error": self.pair_poll_refusal[1]}, status=self.pair_poll_refusal[0])
         if request_id != self.pair_request_id or self._pair_taken:
             return web.json_response({"error": "unknown_request"}, status=404)
         status = self.pair_script[min(self._pair_polls, len(self.pair_script) - 1)]

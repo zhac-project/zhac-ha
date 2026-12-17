@@ -17,8 +17,10 @@ from custom_components.zhac.api import (
     HubCommandError,
     HubError,
     PairExpired,
+    PairRefused,
     PairUnavailable,
     UnsupportedApi,
+    async_hub_status,
     async_pair,
 )
 
@@ -364,12 +366,69 @@ async def test_pair_with_sign_in_off_returns_empty_token(fake_hub: FakeHub, sess
     assert fake_hub.pair_calls == [("POST", {})]  # nothing to wait for
 
 
-async def test_pair_busy_is_a_hub_error(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+async def test_pair_busy_is_refused_with_its_own_reason(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
     fake_hub.token = "s3cret"
-    fake_hub.pair_busy = True
-    with pytest.raises(HubError, match="pair_busy") as busy:
+    fake_hub.pair_busy = True  # another device's request holds the hub's slot
+    with pytest.raises(PairRefused, match="pair_busy") as busy:
         await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert busy.value.reason == "pair_busy"
+    assert isinstance(busy.value, HubError)
     assert not isinstance(busy.value, PairUnavailable | PairExpired)
+
+
+@pytest.mark.parametrize(("status", "reason"), [(429, "too_many_attempts"), (403, "cross_site")])
+async def test_pair_refusals_have_their_own_reasons(
+    fake_hub: FakeHub, session: aiohttp.ClientSession, status: int, reason: str
+) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_refusal = (status, reason)
+    with pytest.raises(PairRefused) as refused:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert refused.value.reason == reason
+    fake_hub.pair_refusal = None
+    fake_hub.pair_script = ["pending"]
+    fake_hub.pair_poll_refusal = (status, reason)  # and in the middle of the wait
+    with pytest.raises(PairRefused) as midway:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert midway.value.reason == reason
+
+
+@pytest.mark.parametrize("status", [404, 405])
+async def test_pair_on_a_firmware_from_before_the_routes_is_unavailable(
+    fake_hub: FakeHub, session: aiohttp.ClientSession, status: int
+) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_refusal = (status, "x")
+    with pytest.raises(PairUnavailable):
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+
+
+async def test_pair_a_poll_the_hub_does_not_know_is_a_plain_hub_error(
+    fake_hub: FakeHub, session: aiohttp.ClientSession
+) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_script = ["pending"]
+    fake_hub.pair_poll_refusal = (404, "unknown_request")  # the hub forgot the request: not "no pairing here"
+    with pytest.raises(HubError, match="unknown_request") as lost:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert not isinstance(lost.value, PairUnavailable | PairRefused)
+
+
+async def test_hub_status_is_read_without_a_token(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    status = await async_hub_status(session, fake_hub.host, fake_hub.port)
+    assert status["auth_enabled"] is True
+    assert status["pair_button"] is True
+    assert fake_hub.refused_sign_ins == []  # no sign-in was tried
+    fake_hub.token = None
+    assert (await async_hub_status(session, fake_hub.host, fake_hub.port))["auth_enabled"] is False
+
+
+async def test_hub_status_of_a_hub_that_is_not_there_is_a_hub_error(
+    fake_hub: FakeHub, session: aiohttp.ClientSession, unused_tcp_port_factory: Callable[[], int]
+) -> None:
+    with pytest.raises(HubError):
+        await async_hub_status(session, fake_hub.host, unused_tcp_port_factory())
 
 
 async def test_pair_gives_up_when_nobody_presses_the_button(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:

@@ -52,7 +52,10 @@
     "error": {
       "cannot_connect": "Couldn't connect to the hub. Check the address: use the hub's IP address if its name doesn't work.",
       "invalid_auth": "The hub did not accept the token.",
-      "no_button": "This hub has no button to press. Enter the sign-in token instead."
+      "no_button": "This hub has no button to press. Enter the sign-in token instead.",
+      "pair_busy": "Another device is waiting for the hub's button. Don't press it; try again in a minute.",
+      "too_many_attempts": "Too many attempts. Wait a minute and try again.",
+      "cross_site": "The hub refused the address used to reach it. Use the hub's IP address or its .local name."
     },
     "abort": {
       "already_configured": "This hub is already set up. Its address was updated.",
