@@ -81,7 +81,7 @@ class ZhacEntity(Entity):
     async def async_command(self, values: dict[str, Any]) -> None:
         """Write attrs through the hub. The state follows the hub's report, never this call.
 
-        A write the hub queued for a sleepy device changes nothing here either: it is reported once the device has it.
+        A write the hub queued changes nothing here either: the hub reports the new state once the write is done.
         Nothing to write (a heater told to heat) is no call.
         """
         if not values:
@@ -91,7 +91,7 @@ class ZhacEntity(Entity):
         except HubError as err:  # the hub's own refusal text, or the link's
             raise HomeAssistantError(str(err)) from err
         if not applied:
-            _LOGGER.debug("%s: the hub queued %s until the device wakes", self.entity_id, values)
+            _LOGGER.debug("%s: the hub queued %s", self.entity_id, values)
 
 
 type EntityFactory = Callable[[ZhacHub, ZhacDevice, EntitySpec], ZhacEntity]

@@ -7,10 +7,10 @@ topics, the climate action template, the cover/lock/fan words) plus command_valu
 a bool or a string) and state_payload (a bool is "1"/"0"); ws_bridge_attr_set then takes the JSON value.
 
 Mirrored C++ cases:
-  test_ha_discovery.cpp test_topics_and_payloads   command_value_json  -> test_command_text_*
+  test_ha_discovery.cpp test_topics_and_payloads   command_value_json  -> test_command_option_*
                                                    state_payload       -> test_native_value_*
-  test_command_rx.cpp                              a 47-character key, a 90-byte and a 1023-byte text, a 630-byte
-                                                   object text, taken whole -> test_text_values_pass_whole
+  test_command_rx.cpp                              a text taken whole: the text platform sends its exact string
+                                                   (test_platforms_simple.py test_text_sends_exact_string)
   test_publish_value.cpp                           "temperature 21.5" and a "single" press reach HA as they are
                                                    -> test_native_value_*
 Skipped, none of them a value conversion:
@@ -174,9 +174,12 @@ def text_spec():
     return spec([{"name": "note", "type": "text", "access": 3}])
 
 
-def test_command_text_becomes_number_bool_or_string(text_spec):
+def test_command_option_becomes_number_bool_or_string():
+    select = spec([{"name": "note", "type": "enum", "access": 3, "values": ["heat"]}])
+    assert select.platform == "select"
+
     def sent(text):
-        return set_values(text_spec, "value", text)["note"]
+        return set_values(select, "value", text)["note"]
 
     assert sent("1") == 1 and sent("-3") == -3 and sent(" 254 ") == 254
     assert sent("21.0") == 21 and isinstance(sent("21.0"), int)  # an all-zero fraction is dropped
@@ -185,14 +188,6 @@ def test_command_text_becomes_number_bool_or_string(text_spec):
     for word in ("heat", 'say "hi"', "1.2.3", "-", "", "ON", "True"):
         assert sent(word) == word, word
     assert sent("a\tb\nc") == "abc"  # control characters are dropped, as the payload parse does
-
-
-def test_text_values_pass_whole():
-    long_key = "allow_the_use_of_an_external_temperature_sensor"  # 47 characters, the longest key
-    text = spec([{"name": long_key, "type": "text", "access": 3}])
-    assert len(long_key) == 47
-    for value in ("x" * 90, "h" * 1023, '{"input_configurations":[' + "0" * 600 + "]}"):  # the last: a 630-byte object
-        assert set_values(text, "value", value) == {long_key: value}
 
 
 def test_set_values_switch_writes_one_and_zero():
@@ -218,6 +213,8 @@ def test_unknown_role_raises_valueerror(text_spec):
     sw = spec([{"name": "state", "type": "binary", "access": 3}])
     with pytest.raises(ValueError):
         set_values(sw, "value", True)  # a switch has "state"
+    with pytest.raises(ValueError):
+        set_values(text_spec, "value", "x")  # a text writes its exact string itself (text.py), not through here
     with pytest.raises(ValueError):
         set_values(text_spec, "state", "x")
     with pytest.raises(ValueError):

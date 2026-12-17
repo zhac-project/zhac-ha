@@ -140,7 +140,7 @@ async def test_queued_command_does_not_flip_the_state(
     hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
 ) -> None:
     await start(fake_hub, config_entry, setup_entry, [binary("state", 7)], {"state": False}, "Plug")
-    fake_hub.queued_ieee.add(IEEE_A)  # a sleepy device: the hub keeps the write until it wakes
+    fake_hub.queued_ieee.add(IEEE_A)  # the hub queues the write: done later, confirmed by the device
     switch = entity_id(hass, "switch", HEX_A, "state")
 
     await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)

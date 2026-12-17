@@ -139,7 +139,7 @@ async def test_light_turn_on_queued_keeps_state(
     hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
 ) -> None:
     await start(fake_hub, config_entry, setup_entry, LIGHT, {"state": False, "brightness": 10})
-    fake_hub.queued_ieee.add(IEEE_A)  # a sleepy device: the hub keeps the write until it wakes
+    fake_hub.queued_ieee.add(IEEE_A)  # the hub queues the write: done later, confirmed by the device
     light = entity_id(hass, "light", HEX_A, "light")
 
     await hass.services.async_call("light", "turn_on", {"entity_id": light, "brightness": 255}, blocking=True)

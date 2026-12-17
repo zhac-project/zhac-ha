@@ -34,8 +34,8 @@ _ON_OFF = {"on": True, "true": True, "1": True, "off": False, "false": False, "0
 # The action template of ha_discovery.cpp's climate: m.get(value, value), the value being the payload text.
 _ACTION = {"heat": "heating", "cool": "cooling", "fan": "fan", "dry": "drying", "1": "heating", "0": "idle"}
 _HVAC_ACTIONS = frozenset({"off", "heating", "cooling", "drying", "idle", "fan"})
-# platform -> the one role set_values writes
-_WRITABLE = {"switch": "state", "number": "value", "select": "value", "text": "value"}
+# platform -> the one role set_values writes (a text writes its exact string itself, text.py)
+_WRITABLE = {"switch": "state", "number": "value", "select": "value"}
 
 
 # --- the payload rules ---------------------------------------------------------------------------------------
@@ -183,10 +183,10 @@ def native_value(spec: EntitySpec, value: Any) -> Any:
 
 
 def set_values(spec: EntitySpec, role: str, value: Any) -> dict[str, Any]:
-    """One write of a switch ("state": a bool), number, select or text ("value") as {expose: hub value}.
+    """One write of a switch ("state": a bool), number or select ("value") as {expose: hub value}.
 
     A switch is payload_on / payload_off "1" / "0": the numbers 1 and 0 (ha_discovery ignores the expose's
-    value_on / value_off for commands). A number is an int when whole. A select option or a text goes through
+    value_on / value_off for commands). A number is an int when whole. A select option goes through
     command_value_json, so an option like "1" arrives as the number 1, as it does over MQTT.
     """
     if _WRITABLE.get(spec.platform) != role or role not in spec.keys:
