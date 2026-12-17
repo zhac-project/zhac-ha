@@ -5,7 +5,7 @@
 An aiohttp server at /ws that speaks the hub's frames: `{"id", "cmd", "args"}` in, `{"id", "ok", "data" | "err"}` out,
 `{"event", "data"}` pushed. It serves auth, ping, status, net.status, device.list (bare array, or pages once a
 `cursor` is sent), device.get, device.attr.set and zigbee.permit_join, with the hub's error texts. `calls` records the
-commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at all;
+commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at all; `error_cmds` are refused;
 `hold_cmds` are answered only when the test calls `release_held`, in any order.
 
 Not modelled: the 5 s sign-in deadline and the three-client limit.
@@ -96,7 +96,9 @@ class FakeHub:
         self.devices: dict[str, dict[str, Any]] = {}  # ieee -> a device.get-shaped dict
         self.queued_ieee: set[str] = set()  # device.attr.set answers {"status": "queued"} for these
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.pings = 0  # pings answered or not
         self.silent_cmds: set[str] = set()  # commands that get no reply (a request timeout)
+        self.error_cmds: dict[str, str] = {}  # command -> the err text it is refused with (once signed in)
         self.hold_cmds: set[str] = set()  # commands whose reply waits in `held` until release_held
         self.held: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # (socket, reply frame), in arrival order
         self.status_data: dict[str, Any] = {
@@ -120,6 +122,11 @@ class FakeHub:
         self._clients: dict[web.WebSocketResponse, bool] = {}  # socket -> signed in
         self._runner: web.AppRunner | None = None
         self._started = time.monotonic()
+
+    @property
+    def client_count(self) -> int:
+        """Sockets open now, signed in or not."""
+        return len(self._clients)
 
     async def start(self) -> None:
         app = web.Application()
@@ -185,7 +192,10 @@ class FakeHub:
             return {"err": "auth failed" if cmd == "auth" else "auth required"}
         if cmd == "auth":
             return {}
+        if cmd in self.error_cmds:
+            return {"err": self.error_cmds[cmd]}
         if cmd == "ping":
+            self.pings += 1
             return {"pong": True, "uptime_s": int(time.monotonic() - self._started)}
         if cmd == "status":
             return {"data": self.status_data}

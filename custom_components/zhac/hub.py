@@ -1,0 +1,381 @@
+# SPDX-FileCopyrightText: 2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: Apache-2.0
+"""The hub's state in Home Assistant: its devices, kept current by its pushes, and the link that carries them.
+
+One `ZhacHub` per config entry. `async_start` connects and takes a snapshot (`net.status`, `status`, `device.list` by
+cursor, `device.get` per device); the pushes (`attr.changed`, `attr.bulk`, `device.added`, `device.removed`) then keep
+`devices` current. A supervisor task pings every KEEPALIVE_S and, when the hub drops the socket or stops answering,
+reconnects with back-off and takes a fresh snapshot, telling the listeners what changed. The same client object is
+reused: its listeners survive `connect()`. A wrong token is never retried (the hub locks the peer out after a few).
+
+Everything here runs on the event loop; listeners are plain callbacks, called synchronously.
+"""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .api import AuthFailed, HubClient, HubCommandError, HubError
+from .const import KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
+from .mapping import EntitySpec, build_entities
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class ZhacDevice:
+    ieee: str  # "0x…" as the hub sends it
+    ieee_hex: str  # 16 lower-case hex
+    name: str
+    vendor: str | None
+    model: str | None
+    local: bool  # the hub's own devices (Hub I/O, Alarm, Hub Sound)
+    offline: bool
+    exposes: list[dict[str, Any]]
+    attrs: dict[str, Any]
+    specs: list[EntitySpec]
+
+
+@dataclass(frozen=True)
+class HubInfo:
+    mac: str
+    fw: str | None
+    sku: str | None
+    target: str | None
+    hostname: str | None
+    host: str
+
+
+def _ieee_hex(ieee: Any) -> str | None:
+    """16 lower-case hex digits of an IEEE as the hub writes it ("0x00124B0001000001"); None for anything else."""
+    try:
+        value = int(ieee, 16)
+    except (TypeError, ValueError):
+        return None
+    return f"{value:016x}" if 0 < value < 1 << 64 else None
+
+
+def _event_keys(device: ZhacDevice) -> set[str]:
+    return {key for spec in device.specs if spec.platform == "event" for key in spec.keys.values()}
+
+
+class ZhacHub:
+    def __init__(self, client_factory: Callable[[], HubClient]) -> None:
+        self._client_factory = client_factory
+        self._client: HubClient | None = None
+        self._task: asyncio.Task[None] | None = None  # the supervisor: keepalive, then reconnect
+        self._adding: dict[str, asyncio.Task[None]] = {}  # device.added pushes whose device.get is in flight
+        self._lost = asyncio.Event()  # the hub dropped the socket
+        self._buffer: list[tuple[str, Any]] | None = None  # pushes that arrive while a snapshot is read
+        self._device_listeners: list[Callable[[str, str], None]] = []
+        self._state_listeners: dict[str, list[Callable[[], None]]] = {}
+        self._availability_listeners: list[Callable[[], None]] = []
+        self._action_listeners: list[Callable[[str, str, str], None]] = []
+        self._auth_failed_listeners: list[Callable[[], None]] = []
+        self.info: HubInfo | None = None
+        self.devices: dict[str, ZhacDevice] = {}  # by ieee_hex
+        self.connected = False
+
+    async def async_start(self) -> None:
+        """Connect and take the first snapshot. Raises AuthFailed (wrong token) or HubError (unreachable)."""
+        client = self._client = self._client_factory()
+        client.add_push_listener(self._on_push)
+        client.add_close_listener(self._lost.set)
+        try:
+            await client.connect()
+            await self._sync(client)
+        except BaseException:
+            await client.close()
+            raise
+        self._set_connected(True)
+        self._task = asyncio.create_task(self._supervise(client), name=f"zhac hub {client.host}")
+
+    async def async_stop(self) -> None:
+        """Stop the supervisor and close the socket. The listeners are not told."""
+        tasks = [task for task in (self._task, *self._adding.values()) if task]
+        self._task = None
+        self._adding.clear()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self._client:
+            await self._client.close()
+        self.connected = False
+
+    def add_device_listener(self, cb: Callable[[str, str], None]) -> Callable[[], None]:
+        """Call cb("added" | "removed" | "updated", ieee_hex) when a device appears, goes, or is read again."""
+        return self._subscribe(self._device_listeners, cb)
+
+    def add_state_listener(self, ieee_hex: str, cb: Callable[[], None]) -> Callable[[], None]:
+        """Call cb() when the attrs or the offline flag of one device may have changed."""
+        return self._subscribe(self._state_listeners.setdefault(ieee_hex, []), cb)
+
+    def add_availability_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
+        """Call cb() when `connected` changes."""
+        return self._subscribe(self._availability_listeners, cb)
+
+    def add_action_listener(self, cb: Callable[[str, str, str], None]) -> Callable[[], None]:
+        """Call cb(ieee_hex, key, value) for each press a device reports through an event entity's key."""
+        return self._subscribe(self._action_listeners, cb)
+
+    def add_auth_failed_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
+        """Call cb() when a reconnect is refused for its token. The hub then stays away: no retry."""
+        return self._subscribe(self._auth_failed_listeners, cb)
+
+    async def async_set(self, ieee_hex: str, values: dict[str, Any]) -> bool:
+        """Set attrs. True: the hub applied it. False: it queued it (a sleepy device), the state follows later.
+
+        Raises HubCommandError when the hub refuses, HubError when it cannot be reached.
+        """
+        device = self.devices.get(ieee_hex)
+        if device is None:
+            raise HubCommandError("device not found")
+        reply = await self._request("device.attr.set", {"ieee": device.ieee, "values": values})
+        return reply.get("status") != "queued"
+
+    async def async_permit_join(self, duration: int) -> None:
+        """Open the network for `duration` seconds (0..254, the hub checks; 0 closes it)."""
+        await self._request("zigbee.permit_join", {"duration": duration})
+
+    # --- link: keepalive, reconnect -----------------------------------------------------------------------
+
+    async def _supervise(self, client: HubClient) -> None:
+        while True:
+            await self._keepalive(client)
+            _LOGGER.warning("lost the ZHAC hub at %s, reconnecting", client.host)
+            self._set_connected(False)
+            if not await self._reconnect(client):
+                return
+
+    async def _keepalive(self, client: HubClient) -> None:
+        """Ping every KEEPALIVE_S; return when the hub dropped the socket or a ping went unanswered."""
+        while True:
+            try:
+                await asyncio.wait_for(self._lost.wait(), KEEPALIVE_S)
+                return
+            except TimeoutError:
+                pass
+            try:
+                await client.request("ping", timeout=REQUEST_TIMEOUT_S)
+            except HubError as err:
+                _LOGGER.debug("ping failed: %s", err)
+                await client.close()  # closing it ourselves tells no close listener
+                return
+
+    async def _reconnect(self, client: HubClient) -> bool:
+        """Retry with back-off until the hub is back and read again (True), or it refuses the token (False)."""
+        delay = RECONNECT_MIN_S
+        while True:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+            self._lost.clear()
+            try:
+                await client.connect()
+                await self._sync(client)
+            except AuthFailed:
+                _LOGGER.error("the ZHAC hub at %s refused the token", client.host)
+                self._notify(self._auth_failed_listeners)
+                return False
+            except Exception as err:  # noqa: BLE001 - the supervisor must outlive whatever a reply can do
+                _LOGGER.log(
+                    logging.DEBUG if isinstance(err, HubError) else logging.WARNING, "reconnect failed: %r", err
+                )
+                await client.close()
+                continue
+            _LOGGER.info("the ZHAC hub at %s is back", client.host)
+            self._set_connected(True)
+            return True
+
+    def _set_connected(self, connected: bool) -> None:
+        if connected != self.connected:
+            self.connected = connected
+            self._notify(self._availability_listeners)
+
+    async def _request(self, cmd: str, args: dict[str, Any] | None = None, timeout: float = REQUEST_TIMEOUT_S) -> Any:
+        if self._client is None:
+            raise HubError("not started")
+        return await self._client.request(cmd, args, timeout)
+
+    # --- snapshot ------------------------------------------------------------------------------------------
+
+    async def _sync(self, client: HubClient) -> None:
+        """Read the hub, make `devices` match it and tell the listeners; then replay the pushes read meanwhile."""
+        self._buffer = []
+        try:
+            info, rows = await self._read_hub(client)
+        finally:
+            buffered, self._buffer = self._buffer, None
+        # No await from here on: nothing slips between the snapshot and the pushes after it.
+        gone = [ieee_hex for ieee_hex in self.devices if ieee_hex not in rows]
+        added = [ieee_hex for ieee_hex in rows if ieee_hex not in self.devices]
+        kept = [ieee_hex for ieee_hex in rows if ieee_hex in self.devices]
+        for ieee_hex in gone:
+            del self.devices[ieee_hex]
+        for ieee_hex, row in rows.items():
+            self._store(ieee_hex, row)
+        self.info = info
+        for kind, ieee_hex in [("removed", h) for h in gone] + [("added", h) for h in added]:
+            self._notify(self._device_listeners, kind, ieee_hex)
+        for ieee_hex in kept:
+            self._notify(self._device_listeners, "updated", ieee_hex)
+            self._notify_state(ieee_hex)
+        for event, data in buffered:
+            self._handle(event, data)
+
+    @staticmethod
+    async def _read_hub(client: HubClient) -> tuple[HubInfo, dict[str, dict[str, Any]]]:
+        try:
+            net = await client.request("net.status")
+            status = await client.request("status")
+            info = HubInfo(
+                mac=net["mac"],
+                fw=status.get("fw"),
+                sku=status.get("sku"),
+                target=status.get("target"),
+                hostname=net.get("hostname"),
+                host=client.host,
+            )
+            listed: list[str] = []
+            cursor = "0x0"
+            while True:
+                page = await client.request("device.list", {"cursor": cursor})
+                listed += [item["ieee"] for item in page["items"]]
+                if not (next_cursor := page.get("next_cursor")):
+                    break
+                if next_cursor == cursor:
+                    raise HubError("device.list: the cursor did not advance")
+                cursor = next_cursor
+            rows: dict[str, dict[str, Any]] = {}
+            for ieee in listed:
+                if (ieee_hex := _ieee_hex(ieee)) is None:
+                    continue
+                try:
+                    rows[ieee_hex] = await client.request("device.get", {"ieee": ieee})
+                except HubCommandError as err:
+                    if str(err) != "device not found":  # gone since the list; any other refusal fails the snapshot
+                        raise
+            return info, rows
+        except (KeyError, TypeError, AttributeError) as err:
+            raise HubError(f"unexpected reply: {err!r}") from err
+
+    def _store(self, ieee_hex: str, row: dict[str, Any]) -> None:
+        """Make `devices[ieee_hex]` match a device.get row: the known object is updated in place."""
+        ieee = row.get("ieee") or f"0x{ieee_hex.upper()}"  # the hub's own format, should a row lack it
+        exposes = row.get("exposes") if isinstance(row.get("exposes"), list) else []
+        attrs = row.get("attrs") if isinstance(row.get("attrs"), dict) else {}
+        fields: dict[str, Any] = {
+            "ieee": ieee,
+            "name": str(row.get("name") or row.get("friendly") or ieee),
+            "vendor": row.get("vendor") or None,
+            "model": row.get("model") or None,
+            "local": bool(row.get("local")),
+            "offline": bool(row.get("offline")),
+            "exposes": exposes,
+            "attrs": dict(attrs),
+            "specs": build_entities(exposes),
+        }
+        if (device := self.devices.get(ieee_hex)) is None:
+            self.devices[ieee_hex] = ZhacDevice(ieee_hex=ieee_hex, **fields)
+        else:
+            for name, value in fields.items():
+                setattr(device, name, value)
+
+    # --- pushes --------------------------------------------------------------------------------------------
+
+    def _on_push(self, event: str, data: Any) -> None:
+        if self._buffer is not None:
+            self._buffer.append((event, data))
+        else:
+            self._handle(event, data)
+
+    def _handle(self, event: str, data: Any) -> None:
+        if event == "attr.changed":
+            self._attr_changed(data)
+        elif event == "attr.bulk":
+            self._attr_bulk(data)
+        elif event == "device.added":
+            self._device_added(data)
+        elif event == "device.removed":
+            self._device_removed(data)
+
+    def _device_of(self, data: Any) -> ZhacDevice | None:
+        """The known device a push is about; None for an unknown IEEE or a payload that is not an object."""
+        if not isinstance(data, dict) or (ieee_hex := _ieee_hex(data.get("ieee"))) is None:
+            return None
+        return self.devices.get(ieee_hex)
+
+    def _attr_changed(self, data: Any) -> None:
+        device = self._device_of(data)
+        if device is None or "value" not in data or not isinstance(key := data.get("key"), str):
+            return
+        value = data["value"]
+        device.attrs[key] = value
+        self._notify_state(device.ieee_hex)
+        # An empty value is the press being over, not a press.
+        if isinstance(value, str) and value and key in _event_keys(device):
+            self._notify(self._action_listeners, device.ieee_hex, key, value)
+
+    def _attr_bulk(self, data: Any) -> None:
+        for entry in data if isinstance(data, list) else ():
+            if (device := self._device_of(entry)) is None:
+                continue
+            if isinstance(entry.get("attrs"), dict):
+                device.attrs.update(entry["attrs"])
+            if "offline" in entry:
+                device.offline = bool(entry["offline"])
+            self._notify_state(device.ieee_hex)
+
+    def _device_added(self, data: Any) -> None:
+        if not isinstance(data, dict) or (ieee_hex := _ieee_hex(data.get("ieee"))) is None or ieee_hex in self._adding:
+            return
+        self._adding[ieee_hex] = asyncio.create_task(self._fetch(ieee_hex, data["ieee"]))
+
+    async def _fetch(self, ieee_hex: str, ieee: str) -> None:
+        try:
+            row = await self._request("device.get", {"ieee": ieee})
+        except HubError as err:  # it left again, or the socket dropped: the next snapshot has the truth
+            _LOGGER.debug("device.get %s after device.added: %s", ieee, err)
+            return
+        finally:
+            if self._adding.get(ieee_hex) is asyncio.current_task():  # not a newer add for the same device
+                del self._adding[ieee_hex]
+        known = ieee_hex in self.devices
+        self._store(ieee_hex, row)
+        self._notify(self._device_listeners, "updated" if known else "added", ieee_hex)
+        if known:
+            self._notify_state(ieee_hex)
+
+    def _device_removed(self, data: Any) -> None:
+        ieee_hex = _ieee_hex(data.get("ieee")) if isinstance(data, dict) else None
+        if ieee_hex is None:
+            return
+        if task := self._adding.pop(ieee_hex, None):
+            task.cancel()  # the device.get in flight must not bring it back
+        if self.devices.pop(ieee_hex, None):
+            self._notify(self._device_listeners, "removed", ieee_hex)
+
+    # --- listeners -----------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _subscribe[T](listeners: list[T], cb: T) -> Callable[[], None]:
+        listeners.append(cb)
+
+        def remove() -> None:
+            with contextlib.suppress(ValueError):
+                listeners.remove(cb)
+
+        return remove
+
+    def _notify_state(self, ieee_hex: str) -> None:
+        self._notify(self._state_listeners.get(ieee_hex, []))
+
+    @staticmethod
+    def _notify(listeners: list[Any], *args: Any) -> None:
+        for cb in list(listeners):
+            try:
+                cb(*args)
+            except Exception:
+                _LOGGER.exception("listener %r failed", cb)

@@ -254,7 +254,9 @@ async def test_push_never_resolves_a_pending_request(fake_hub: FakeHub, connect:
     assert (await asyncio.wait_for(pending, 2))["fw"] == fake_hub.status_data["fw"]
 
 
-async def test_connect_failing_mid_auth_fires_no_close_listener(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+async def test_connect_failing_mid_auth_fires_no_close_listener(
+    fake_hub: FakeHub, session: aiohttp.ClientSession
+) -> None:
     """connect() raising is the caller's to handle; a close listener on top would be a second, racing signal."""
     fake_hub.hold_cmds.add("auth")
     client = HubClient(session, fake_hub.host, fake_hub.port)

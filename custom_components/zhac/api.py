@@ -42,6 +42,7 @@ class HubCommandError(HubError):
 class HubClient:
     def __init__(self, session: aiohttp.ClientSession, host: str, port: int = DEFAULT_PORT, token: str = "") -> None:
         self._session = session
+        self.host = host
         self._url = f"ws://{host}:{port}{WS_PATH}"
         self._token = token
         self._ws: aiohttp.ClientWebSocketResponse | None = None
