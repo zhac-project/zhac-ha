@@ -14,5 +14,17 @@ RECONNECT_MAX_S = 60
 EVENT_ACTION = "zhac_action"
 CONF_TOKEN = "token"
 
-# The platforms that exist; the composite ones (light, cover, climate, lock, fan) are added with theirs.
-PLATFORMS: list[str] = ["binary_sensor", "event", "number", "select", "sensor", "switch", "text"]
+PLATFORMS: list[str] = [
+    "binary_sensor",
+    "climate",
+    "cover",
+    "event",
+    "fan",
+    "light",
+    "lock",
+    "number",
+    "select",
+    "sensor",
+    "switch",
+    "text",
+]

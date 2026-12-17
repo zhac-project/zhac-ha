@@ -9,7 +9,7 @@ from typing import Any
 
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_ZIGBEE, DeviceInfo, async_get_device_id_by_identifier
 from homeassistant.helpers.entity import Entity
@@ -30,6 +30,14 @@ def unique_id(ieee_hex: str, key: str) -> str:
 
 def _colon_ieee(ieee_hex: str) -> str:
     return ":".join(ieee_hex[i : i + 2] for i in range(0, len(ieee_hex), 2))
+
+
+def checked(build: Callable[..., dict[str, Any]], *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """The values a values.py function makes for a command; its ValueError is the caller's bad input, refused here."""
+    try:
+        return build(*args, **kwargs)
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
 
 
 class ZhacEntity(Entity):
@@ -72,7 +80,10 @@ class ZhacEntity(Entity):
         """Write attrs through the hub. The state follows the hub's report, never this call.
 
         A write the hub queued for a sleepy device changes nothing here either: it is reported once the device has it.
+        Nothing to write (a heater told to heat) is no call.
         """
+        if not values:
+            return
         try:
             applied = await self.hub.async_set(self.device.ieee_hex, values)
         except HubError as err:  # the hub's own refusal text, or the link's
