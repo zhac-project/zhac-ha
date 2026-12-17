@@ -91,7 +91,7 @@ async def test_user_flow_invalid_auth(hass: HomeAssistant, fake_hub: FakeHub) ->
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
     result = await hass.config_entries.flow.async_configure(
-        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: "secret"}
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: " secret\n"}  # pasted
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TOKEN] == "secret"
@@ -137,10 +137,40 @@ async def test_zeroconf_asks_for_the_token_when_sign_in_is_on(hass: HomeAssistan
     assert CONF_TOKEN in result["data_schema"].schema
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "wrong"})
     assert result["errors"] == {"base": "invalid_auth"}
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "secret"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: " secret "})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TOKEN] == "secret"
     assert result["result"].unique_id == "aa:bb:cc:dd:ee:ff"
+
+
+async def test_zeroconf_confirm_asks_for_the_token_when_sign_in_turned_on_meanwhile(
+    hass: HomeAssistant, fake_hub: FakeHub
+) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=zeroconf_info(fake_hub)
+    )
+    assert CONF_TOKEN not in result["data_schema"].schema
+    fake_hub.token = "secret"  # sign-in turned on before the user confirmed
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert CONF_TOKEN in result["data_schema"].schema  # not a dead end
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "secret"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TOKEN] == "secret"
+
+
+async def test_user_flow_is_not_aborted_by_a_pending_discovery(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    discovered = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=zeroconf_info(fake_hub)
+    )
+    assert discovered["step_id"] == "zeroconf_confirm"  # the discovery card waits, holding the hub's MAC
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)  # the card went with it
 
 
 async def test_zeroconf_already_configured_updates_host(
@@ -183,7 +213,7 @@ async def test_reauth_flow_updates_token(hass: HomeAssistant, fake_hub: FakeHub,
     assert result["step_id"] == "reauth_confirm"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "wrong"})
     assert result["errors"] == {"base": "invalid_auth"}
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "new-token"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "\tnew-token "})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert config_entry.data[CONF_TOKEN] == "new-token"

@@ -32,6 +32,11 @@ USER_SCHEMA = vol.Schema(
 TOKEN_SCHEMA = vol.Schema({vol.Required(CONF_TOKEN): _TOKEN})
 
 
+def _token(user_input: dict[str, Any]) -> str:
+    """The token as typed, without the white space a paste brings along (each wrong try counts toward a lockout)."""
+    return user_input.get(CONF_TOKEN, "").strip()
+
+
 async def _async_probe(hass: HomeAssistant, host: str, port: int, token: str) -> tuple[str, str | None]:
     """Sign in to the hub and return its MAC and hostname. Raises AuthFailed (the token) or HubError (the rest)."""
     client = HubClient(async_get_clientsession(hass), host, port, token)
@@ -60,7 +65,7 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            host, port, token = user_input[CONF_HOST].strip(), user_input[CONF_PORT], user_input.get(CONF_TOKEN, "")
+            host, port, token = user_input[CONF_HOST].strip(), user_input[CONF_PORT], _token(user_input)
             try:
                 mac, hostname = await _async_probe(self.hass, host, port, token)
             except AuthFailed:
@@ -100,11 +105,12 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_zeroconf_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            token = user_input.get(CONF_TOKEN, "")
+            token = _token(user_input)
             try:
                 mac, hostname = await _async_probe(self.hass, self._host, self._port, token)
             except AuthFailed:
                 errors["base"] = "invalid_auth"
+                self._needs_token = True  # sign-in was turned on since the discovery: ask for the token
             except HubError:
                 errors["base"] = "cannot_connect"
             else:
@@ -123,7 +129,7 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            token = user_input[CONF_TOKEN]
+            token = _token(user_input)
             try:
                 mac, _ = await _async_probe(self.hass, entry.data[CONF_HOST], entry.data[CONF_PORT], token)
             except AuthFailed:
@@ -142,7 +148,8 @@ class ZhacConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_create(self, host: str, port: int, token: str, mac: str, hostname: str | None) -> ConfigFlowResult:
-        await self.async_set_unique_id(format_mac(mac))
+        # A discovery card of the same hub must not abort a hub added by hand; it goes when this entry is made.
+        await self.async_set_unique_id(format_mac(mac), raise_on_progress=False)
         self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
         return self.async_create_entry(
             title=hostname or host, data={CONF_HOST: host, CONF_PORT: port, CONF_TOKEN: token}
