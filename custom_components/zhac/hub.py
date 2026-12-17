@@ -68,6 +68,7 @@ class ZhacHub:
         self._client: HubClient | None = None
         self._task: asyncio.Task[None] | None = None  # the supervisor: keepalive, then reconnect
         self._adding: dict[str, asyncio.Task[None]] = {}  # device.added pushes whose device.get is in flight
+        self._remove_push_listener: Callable[[], None] = lambda: None
         self._lost = asyncio.Event()  # the hub dropped the socket
         self._buffer: list[tuple[str, Any]] | None = None  # pushes that arrive while a snapshot is read
         self._device_listeners: list[Callable[[str, str], None]] = []
@@ -82,7 +83,7 @@ class ZhacHub:
     async def async_start(self) -> None:
         """Connect and take the first snapshot. Raises AuthFailed (wrong token) or HubError (unreachable)."""
         client = self._client = self._client_factory()
-        client.add_push_listener(self._on_push)
+        self._remove_push_listener = client.add_push_listener(self._on_push)
         client.add_close_listener(self._lost.set)
         try:
             await client.connect()
@@ -94,7 +95,11 @@ class ZhacHub:
         self._task = asyncio.create_task(self._supervise(client), name=f"zhac hub {client.host}")
 
     async def async_stop(self) -> None:
-        """Stop the supervisor and close the socket. The listeners are not told."""
+        """Stop the supervisor and close the socket. The listeners are not told.
+
+        The push listener goes first, so no frame that is still in flight starts a listener call or a device.get.
+        """
+        self._remove_push_listener()
         tasks = [task for task in (self._task, *self._adding.values()) if task]
         self._task = None
         self._adding.clear()

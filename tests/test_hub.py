@@ -552,3 +552,25 @@ async def test_stop_during_the_back_off_cancels_the_retry(fake_hub: FakeHub, sta
     await asyncio.sleep(0.2)
     assert avail == [False]
     assert fake_hub.client_count == 0
+
+
+async def test_a_push_during_stop_is_not_handled(
+    session: aiohttp.ClientSession, fake_hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The push listener goes first: nothing a late frame says starts a listener call or a device.get after stop."""
+    client = HubClient(session, fake_hub.host, fake_hub.port)
+    hub = ZhacHub(lambda: client)
+    await hub.async_start()
+    devs = watch_devices(hub)
+    fake_hub.devices[IEEE_C] = device_row(IEEE_C)
+    close = client.close
+
+    async def push_then_close() -> None:  # the client is closed last: a frame can still arrive until then
+        await fake_hub.push("device.added", {"ieee": IEEE_C, "friendly": "x", "name": "x"})
+        await asyncio.sleep(0.1)
+        await close()
+
+    monkeypatch.setattr(client, "close", push_then_close)
+    await hub.async_stop()
+    assert devs == []
+    assert HEX_C not in hub.devices

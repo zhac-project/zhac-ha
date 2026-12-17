@@ -5,8 +5,8 @@
 An aiohttp server at /ws that speaks the hub's frames: `{"id", "cmd", "args"}` in, `{"id", "ok", "data" | "err"}` out,
 `{"event", "data"}` pushed. It serves auth, ping, status, net.status, device.list (bare array, or pages once a
 `cursor` is sent), device.get, device.attr.set and zigbee.permit_join, with the hub's error texts. `calls` records the
-commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at all; `error_cmds` are refused;
-`hold_cmds` are answered only when the test calls `release_held`, in any order.
+commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at
+all; `error_cmds` are refused; `hold_cmds` are answered only when the test calls `release_held`, in any order.
 
 Not modelled: the 5 s sign-in deadline and the three-client limit.
 """
