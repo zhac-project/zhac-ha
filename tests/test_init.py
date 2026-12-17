@@ -27,6 +27,7 @@ IEEE_A = "0x00124B0001000001"
 IEEE_B = "0x00124B0001000002"
 HEX_A = "00124b0001000001"
 HEX_B = "00124b0001000002"
+IEEE_C = "0x00124B0001000003"
 ALARM_HEX = "025a484143414c00"
 
 
@@ -321,6 +322,59 @@ async def test_a_zigbee_device_on_two_hubs_keeps_its_entity_when_the_other_hub_d
     await hass.async_block_till_done()
     assert entities.async_get(entity_id) is not None  # not the other hub's to remove
     assert hass.states.get(entity_id).state == "on"  # type: ignore[union-attr]
+
+
+async def test_snapshot_from_another_hub_is_refused(
+    hass: HomeAssistant,
+    fake_hub: FakeHub,
+    config_entry: MockConfigEntry,
+    setup_entry: SetupFn,
+    fast_reconnect: None,
+) -> None:
+    """Another hub answering at the entry's address must not re-scope or delete the first hub's devices."""
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp")
+    fake_hub.devices[IEEE_B] = device_row(IEEE_B, "Plug")
+    await setup_entry(config_entry)
+    hub, devices, entities = config_entry.runtime_data, dr.async_get(hass), er.async_get(hass)
+    lamp = entities.async_get_entity_id("switch", DOMAIN, f"{HEX_A}_state")
+    assert lamp is not None
+    entities.async_update_entity(lamp, name="Kitchen")  # what the user made of it
+    before = {device.id for device in dr.async_entries_for_config_entry(devices, config_entry.entry_id)}
+
+    # The hub goes, and another one (other MAC, other devices, its own Alarm) answers at the same address.
+    right_mac, right_devices = fake_hub.net_status_data["mac"], fake_hub.devices
+    fake_hub.net_status_data = {**fake_hub.net_status_data, "mac": OTHER_MAC}
+    fake_hub.devices = {
+        IEEE_C: device_row(IEEE_C, "Siren"),
+        ALARM_IEEE: device_row(ALARM_IEEE, "Alarm", vendor="ZHAC", model="Alarm", local=True),
+    }
+    reads = fake_hub.net_status_reads
+    await fake_hub.drop_clients()
+    await until(lambda: fake_hub.net_status_reads >= reads + 2)  # it asks again and again, with the back-off
+    await hass.async_block_till_done()
+
+    assert not hub.connected
+    assert set(hub.devices) == {HEX_A, HEX_B}  # nothing of the other hub was taken in
+    assert {d.id for d in dr.async_entries_for_config_entry(devices, config_entry.entry_id)} == before
+    assert entities.async_get(lamp).name == "Kitchen"  # type: ignore[union-attr]
+    assert hass.states.get(lamp).state == "unavailable"  # type: ignore[union-attr]
+
+    # The right hub comes back: the link is taken up again.
+    fake_hub.net_status_data = {**fake_hub.net_status_data, "mac": right_mac}
+    fake_hub.devices = right_devices
+    await until(lambda: hub.connected)
+    await until(lambda: hass.states.get(lamp).state == "on")  # type: ignore[union-attr]
+    assert {d.id for d in dr.async_entries_for_config_entry(devices, config_entry.entry_id)} == before
+
+
+async def test_setup_against_another_hub_retries_later(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.net_status_data["mac"] = OTHER_MAC  # the entry is for HUB_MAC
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert not reauth_flows(hass)
+    await hass.config_entries.async_unload(config_entry.entry_id)  # cancels the retry timer
 
 
 async def test_permit_join_service_with_no_entry_to_serve_raises(

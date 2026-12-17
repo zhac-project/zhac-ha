@@ -65,7 +65,7 @@ async def _async_permit_join(call: ServiceCall) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool:
     session = async_get_clientsession(hass)
     host, port, token = entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data.get(CONF_TOKEN, "")
-    hub = ZhacHub(lambda: HubClient(session, host, port, token))
+    hub = ZhacHub(lambda: HubClient(session, host, port, token), entry.unique_id)
     try:
         await hub.async_start()
     except AuthFailed as err:

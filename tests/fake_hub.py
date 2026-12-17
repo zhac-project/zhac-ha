@@ -110,6 +110,7 @@ class FakeHub:
         self.queued_ieee: set[str] = set()  # device.attr.set answers {"status": "queued"} for these
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.pings = 0  # pings answered or not
+        self.net_status_reads = 0  # net.status asked once signed in
         self.refused_sign_ins: list[float] = []  # time.monotonic() of each auth refused for its token
         self.silent_cmds: set[str] = set()  # commands that get no reply (a request timeout)
         self.error_cmds: dict[str, str] = {}  # command -> the err text it is refused with (once signed in)
@@ -216,6 +217,7 @@ class FakeHub:
         if cmd == "status":
             return {"data": self.status_data}
         if cmd == "net.status":
+            self.net_status_reads += 1
             return {"data": self.net_status_data}
         if cmd == "device.list":
             return self._device_list(args.get("cursor"))

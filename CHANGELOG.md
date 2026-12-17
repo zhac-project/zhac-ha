@@ -36,7 +36,9 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
   - **Reconnect:** the connection is pinged every 30 seconds. After a drop the entities turn unavailable, and the
     integration retries after 1 second, doubling up to once a minute, then reads the hub again so that devices added
     or removed meanwhile match. A hub that refuses the token is tried once more after 65 seconds (a lockout of Home
-    Assistant's address is over by then), then the reauth flow starts.
+    Assistant's address is over by then), then the reauth flow starts. If another ZHAC hub answers at the entry's
+    address (two hubs that swapped addresses), its snapshot is refused: no device is changed or removed, and the
+    retries go on until the right hub is back.
   - Devices removed on the hub are removed from Home Assistant, also those removed while Home Assistant was not
     running. A device the hub no longer has can also be deleted by hand.
   - **Limits:** the link to the hub is plain `ws://`, so the token crosses the LAN in clear text: keep the hub on a

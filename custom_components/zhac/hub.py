@@ -6,8 +6,9 @@ One `ZhacHub` per config entry. `async_start` connects and takes a snapshot (`ne
 cursor, `device.get` per device); the pushes (`attr.changed`, `attr.bulk`, `device.added`, `device.removed`) then keep
 `devices` current. A supervisor task pings every KEEPALIVE_S and, when the hub drops the socket or stops answering,
 reconnects with back-off and takes a fresh snapshot, telling the listeners what changed. The same client object is
-reused: its listeners survive `connect()`. A refused token is tried once more, AUTH_RETRY_S later, never again (the
-hub locks a peer out after a few).
+reused: its listeners survive `connect()`. A snapshot from a hub with another MAC than the entry's is refused like an
+unreachable hub (another hub took over the address): the devices stay as they are, and the retries go on. A refused
+token is tried once more, AUTH_RETRY_S later, never again (the hub locks a peer out after a few).
 
 Everything here runs on the event loop; listeners are plain callbacks, called synchronously.
 """
@@ -66,8 +67,9 @@ def _event_keys(device: ZhacDevice) -> set[str]:
 
 
 class ZhacHub:
-    def __init__(self, client_factory: Callable[[], HubClient]) -> None:
+    def __init__(self, client_factory: Callable[[], HubClient], expected_mac: str | None = None) -> None:
         self._client_factory = client_factory
+        self._expected_mac = expected_mac  # the entry's unique id: only this hub is read; None: any
         self._client: HubClient | None = None
         self._task: asyncio.Task[None] | None = None  # the supervisor: keepalive, then reconnect
         self._adding: dict[str, asyncio.Task[None]] = {}  # device.added pushes whose device.get is in flight
@@ -233,6 +235,8 @@ class ZhacHub:
             info, rows = await self._read_hub(client)
         finally:
             buffered, self._buffer = self._buffer, None
+        if self._expected_mac and info.mac != self._expected_mac:  # another hub at this address: touch nothing
+            raise HubError(f"the hub at {client.host} is {info.mac}, not {self._expected_mac}")
         # No await from here on: nothing slips between the snapshot and the pushes after it.
         gone = [ieee_hex for ieee_hex in self.devices if ieee_hex not in rows]
         added = [ieee_hex for ieee_hex in rows if ieee_hex not in self.devices]
