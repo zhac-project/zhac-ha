@@ -8,7 +8,7 @@ from typing import Any
 
 import aiohttp
 import pytest
-from fake_hub import FakeHub
+from fake_hub import FakeHub, device_row
 
 from custom_components.zhac.api import AuthFailed, HubClient, HubCommandError, HubError
 
@@ -17,19 +17,6 @@ ConnectFn = Callable[..., Coroutine[Any, Any, HubClient]]
 IEEE_A = "0x00124B0001000001"
 IEEE_B = "0x00124B0001000002"
 IEEE_C = "0x00124B0001000003"
-
-
-def device(ieee: str, name: str = "Lamp") -> dict[str, Any]:
-    """A device.get-shaped row: what the hub keeps for one device."""
-    return {
-        "ieee": ieee,
-        "name": name,
-        "vendor": "IKEA",
-        "model": "LED1545G12",
-        "offline": False,
-        "exposes": [{"name": "state", "type": "binary", "access": 7}],
-        "attrs": {"state": True},
-    }
 
 
 @pytest.fixture
@@ -81,7 +68,7 @@ async def test_connect_refused_raises_hub_error(session: aiohttp.ClientSession, 
 
 
 async def test_request_returns_data(fake_hub: FakeHub, connect: ConnectFn) -> None:
-    fake_hub.devices[IEEE_A] = device(IEEE_A)
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A)
     client = await connect()
     assert await client.request("device.get", {"ieee": IEEE_A}) == fake_hub.devices[IEEE_A]
     assert (await client.request("net.status"))["mac"] == "aa:bb:cc:dd:ee:ff"
@@ -205,7 +192,7 @@ async def test_reconnect_keeps_the_listeners(fake_hub: FakeHub, connect: Connect
 
 async def test_device_list_pages_follow_the_cursor(fake_hub: FakeHub, connect: ConnectFn) -> None:
     for ieee in (IEEE_C, IEEE_A, IEEE_B):
-        fake_hub.devices[ieee] = device(ieee)
+        fake_hub.devices[ieee] = device_row(ieee)
     fake_hub.page_size = 2
     client = await connect()
 
@@ -222,8 +209,8 @@ async def test_device_list_pages_follow_the_cursor(fake_hub: FakeHub, connect: C
 
 
 async def test_attr_set_is_recorded_and_queued_for_marked_devices(fake_hub: FakeHub, connect: ConnectFn) -> None:
-    fake_hub.devices[IEEE_A] = device(IEEE_A)
-    fake_hub.devices[IEEE_B] = device(IEEE_B)
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A)
+    fake_hub.devices[IEEE_B] = device_row(IEEE_B)
     fake_hub.queued_ieee.add(IEEE_B)
     client = await connect()
 
@@ -237,3 +224,47 @@ async def test_attr_set_is_recorded_and_queued_for_marked_devices(fake_hub: Fake
         ("device.attr.set", {"ieee": IEEE_A, "key": "state", "value": True}),
         ("device.attr.set", {"ieee": IEEE_B, "values": {"state": False}}),
     ]
+
+
+async def test_out_of_order_replies_reach_their_own_caller(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp A")
+    fake_hub.devices[IEEE_B] = device_row(IEEE_B, "Lamp B")
+    fake_hub.hold_cmds.add("device.get")
+    client = await connect()
+    first = asyncio.create_task(client.request("device.get", {"ieee": IEEE_A}))
+    second = asyncio.create_task(client.request("device.get", {"ieee": IEEE_B}))
+    await fake_hub.wait_held(2)
+    await fake_hub.release_held([1, 0])  # the second reply goes out first
+    assert (await asyncio.wait_for(first, 2))["name"] == "Lamp A"
+    assert (await asyncio.wait_for(second, 2))["name"] == "Lamp B"
+
+
+async def test_push_never_resolves_a_pending_request(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.hold_cmds.add("status")
+    client = await connect()
+    got = asyncio.Event()
+    client.add_push_listener(lambda event, data: got.set())
+    pending = asyncio.create_task(client.request("status"))
+    await fake_hub.wait_held(1)
+    # even a payload that looks like a reply (an id, ok) is data of a push, not an answer
+    await fake_hub.push("attr.changed", {"id": 1, "ok": True, "data": {"fw": "pushed"}})
+    await wait_for(got)
+    assert not pending.done()
+    await fake_hub.release_held()
+    assert (await asyncio.wait_for(pending, 2))["fw"] == fake_hub.status_data["fw"]
+
+
+async def test_connect_failing_mid_auth_fires_no_close_listener(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    """connect() raising is the caller's to handle; a close listener on top would be a second, racing signal."""
+    fake_hub.hold_cmds.add("auth")
+    client = HubClient(session, fake_hub.host, fake_hub.port)
+    called: list[bool] = []
+    client.add_close_listener(lambda: called.append(True))
+    connecting = asyncio.create_task(client.connect())
+    await fake_hub.wait_held(1)
+    await fake_hub.drop_clients()
+    with pytest.raises(HubError):
+        await asyncio.wait_for(connecting, 2)
+    await asyncio.sleep(0.05)
+    assert called == []
+    assert not client.connected

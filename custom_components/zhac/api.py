@@ -50,6 +50,7 @@ class HubClient:
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._push_listeners: list[Callable[[str, Any], None]] = []
         self._close_listeners: list[Callable[[], None]] = []
+        self._signed_in = False  # connect() finished: until then a drop is connect()'s to raise, not a listener's
 
     @property
     def connected(self) -> bool:
@@ -75,6 +76,7 @@ class HubClient:
         except BaseException:
             await self.close()
             raise
+        self._signed_in = True
 
     async def request(self, cmd: str, args: Mapping[str, Any] | None = None, timeout: float = REQUEST_TIMEOUT_S) -> Any:
         """Send a command and return its `data` (or, with none, the reply without `id` and `ok`)."""
@@ -105,12 +107,16 @@ class HubClient:
         return self._add(self._push_listeners, cb)
 
     def add_close_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
-        """Call cb() when the hub drops the socket (not on close()). Returns the function that removes it."""
+        """Call cb() when the hub drops a connected socket (not on close(), nor a connect() that fails).
+
+        Returns the function that removes it.
+        """
         return self._add(self._close_listeners, cb)
 
     async def close(self) -> None:
         """Close the socket. The close listeners are not told: this is the caller's own doing."""
         ws, self._ws = self._ws, None
+        self._signed_in = False
         reader, self._reader = self._reader, None
         if reader:
             reader.cancel()
@@ -147,8 +153,10 @@ class HubClient:
             self._fail_pending(HubError("connection closed"))
             if self._ws is ws:  # the hub dropped it; close() would have cleared _ws first
                 self._ws = None
-                for cb in list(self._close_listeners):
-                    self._call(cb)
+                signed_in, self._signed_in = self._signed_in, False
+                if signed_in:
+                    for cb in list(self._close_listeners):
+                        self._call(cb)
 
     def _dispatch(self, raw: str) -> None:
         try:

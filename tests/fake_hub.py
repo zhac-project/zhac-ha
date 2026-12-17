@@ -5,7 +5,8 @@
 An aiohttp server at /ws that speaks the hub's frames: `{"id", "cmd", "args"}` in, `{"id", "ok", "data" | "err"}` out,
 `{"event", "data"}` pushed. It serves auth, ping, status, net.status, device.list (bare array, or pages once a
 `cursor` is sent), device.get, device.attr.set and zigbee.permit_join, with the hub's error texts. `calls` records the
-commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args).
+commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at all;
+`hold_cmds` are answered only when the test calls `release_held`, in any order.
 
 Not modelled: the 5 s sign-in deadline and the three-client limit.
 """
@@ -13,12 +14,68 @@ Not modelled: the 5 s sign-in deadline and the three-client limit.
 import asyncio
 import json
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from aiohttp import WSMsgType, web
 
-# Rows of device.list leave out what only device.get carries.
-_DETAIL_KEYS = ("exposes", "attrs", "eps", "clusters")
+
+def device_row(
+    ieee: str,
+    name: str = "Lamp",
+    *,
+    vendor: str = "IKEA",
+    model: str = "LED1545G12",
+    exposes: list[dict[str, Any]] | None = None,
+    attrs: dict[str, Any] | None = None,
+    offline: bool = False,
+    local: bool = False,
+) -> dict[str, Any]:
+    """A device.get-shaped row, as cmd_device_get builds it.
+
+    The hub sends `offline` and `local` only when true, so a False here leaves the key out.
+    """
+    row: dict[str, Any] = {
+        "ieee": ieee,
+        "nwk": 0x1234,
+        "friendly": name,
+        "name": name,
+        "model": model,
+        "vendor": vendor,
+        "manufacturer": vendor,
+        "model_id": model,
+        "mfr": 4476,
+        "power_source": 1,
+        "type": 1,
+        "last_seen": 0,
+        "lqi": 120,
+        "bat_pct": 0,
+        "ep_count": 1,
+        "eps": [1],
+        "clusters": [[0, 6]],
+        "attrs": {"state": True} if attrs is None else attrs,
+        "exposes": [{"name": "state", "type": "binary", "access": 7}] if exposes is None else exposes,
+    }
+    if offline:
+        row["offline"] = True
+    if local:
+        row["local"] = True
+    return row
+
+
+def _list_row(device: dict[str, Any], paged: bool) -> dict[str, Any]:
+    """A device.list row (devlist_row): a summary. The bare-array list adds `offline` and `local` when true."""
+    row = {
+        **{k: device[k] for k in ("ieee", "nwk", "friendly", "name", "model", "manufacturer", "vendor", "model_id")},
+        "known": True,
+        "last_seen": device["last_seen"],
+        "lqi": device["lqi"],
+        "battery": device["bat_pct"],
+        "ep_count": device["ep_count"],
+    }
+    if not paged:
+        row.update({k: True for k in ("offline", "local") if device.get(k)})
+    return row
 
 
 def _ieee_int(ieee: Any) -> int:
@@ -40,6 +97,8 @@ class FakeHub:
         self.queued_ieee: set[str] = set()  # device.attr.set answers {"status": "queued"} for these
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.silent_cmds: set[str] = set()  # commands that get no reply (a request timeout)
+        self.hold_cmds: set[str] = set()  # commands whose reply waits in `held` until release_held
+        self.held: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # (socket, reply frame), in arrival order
         self.status_data: dict[str, Any] = {
             "fw": "v2026121601",
             "sku": "wired",
@@ -81,6 +140,19 @@ class FakeHub:
             if authed:
                 await ws.send_json({"event": event, "data": data})
 
+    async def wait_held(self, count: int) -> None:
+        """Wait until `count` replies are held."""
+        async with asyncio.timeout(2):
+            while len(self.held) < count:
+                await asyncio.sleep(0.005)
+
+    async def release_held(self, order: Sequence[int] | None = None) -> None:
+        """Send the held replies, in `order` (indexes into `held`; default: arrival order), and forget them."""
+        held, self.held = self.held, []
+        for index in range(len(held)) if order is None else order:
+            ws, frame = held[index]
+            await ws.send_json(frame)
+
     async def drop_clients(self) -> None:
         """Close every socket from the hub's side."""
         await asyncio.gather(*(ws.close() for ws in list(self._clients)))
@@ -95,8 +167,11 @@ class FakeHub:
                     continue
                 frame = json.loads(msg.data)
                 reply = self._dispatch(ws, frame.get("cmd"), frame.get("args") or {})
-                if frame.get("cmd") not in self.silent_cmds:
-                    await ws.send_json({"id": frame.get("id", 0), "ok": "err" not in reply, **reply})
+                answer = {"id": frame.get("id", 0), "ok": "err" not in reply, **reply}
+                if frame.get("cmd") in self.hold_cmds:
+                    self.held.append((ws, answer))
+                elif frame.get("cmd") not in self.silent_cmds:
+                    await ws.send_json(answer)
         finally:
             self._clients.pop(ws, None)
         return ws
@@ -144,8 +219,7 @@ class FakeHub:
 
     def _device_list(self, cursor: str | None) -> dict[str, Any]:
         rows = sorted(
-            ({k: v for k, v in d.items() if k not in _DETAIL_KEYS} for d in self.devices.values()),
-            key=lambda row: _ieee_int(row["ieee"]),
+            (_list_row(d, cursor is not None) for d in self.devices.values()), key=lambda row: _ieee_int(row["ieee"])
         )
         if cursor is None:
             return {"data": rows}
