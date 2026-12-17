@@ -29,7 +29,7 @@ Open **Settings → Devices & services**.
   - **Host**: the hub's IP address (recommended, for example `192.168.1.x`) or `zhac.local`. Use the IP address if
     the name doesn't work. A hub with sign-in turned off refuses other host names, so do not use a DNS name from your
     router or a proxy.
-  - **Port**: 80. The hub's web port is fixed; it differs only behind a port forward or a proxy.
+  - **Port**: 80.
   - **Sign-in token**: the API token, only when sign-in is on in the hub. Leave it empty otherwise.
 
 ### Where to find the API token
@@ -41,18 +41,20 @@ In the hub's web UI, open **Settings** and find the card **Misc**:
    copy it.
 
 The token is not the admin password. Changing the admin password (card **Admin password**, same page) also changes
-the token. Home Assistant then asks you to sign in again: enter the new token when it does.
+the token. About a minute later Home Assistant asks you to sign in again: enter the new token when it does.
 
 A hub is recognised by its hardware address, not by its IP address: when it comes up under a new address, discovery
 updates the existing entry instead of adding the hub a second time. For a hub with sign-in on, discovery first asks for
-the API token, then updates the entry.
+the API token, then updates the entry. Several hubs can be added side by side, each as its own entry.
 
 ## What you get
 
-One Home Assistant device for the hub, and one for each Zigbee device. A device that the hub reports as offline
-shows as unavailable, and so does everything while the hub itself is out of reach. Home Assistant reconnects on its
-own, first after 1 second, then after 2, 4 and so on up to once a minute, and reads the devices again when the hub is
-back. Removing a device on the hub removes it from Home Assistant.
+One Home Assistant device for the hub, and one for each Zigbee device; the hub's own devices (Alarm, Hub Sound,
+Hub I/O) appear too. A device that the hub reports as offline shows as unavailable, and so does everything while the
+hub itself is out of reach. Home Assistant reconnects on its own, first after 1 second, then after 2, 4 and so on up to
+once a minute, and reads the devices again when the hub is back. Removing a device on the hub removes it from Home
+Assistant, also when that happened while Home Assistant was not running. A device the hub no longer has can also be
+deleted on its device page.
 
 What a device becomes follows what it can do:
 
@@ -95,10 +97,13 @@ data:
 ### Diagnostics
 
 On the integration page, choose **Download diagnostics** to attach it to a bug report. The host, the token, the hub's
-hardware address, the IP address and every device address are replaced with `**REDACTED**`.
+hardware address, the IP address, every device address and the PINs of keypads and locks are replaced with
+`**REDACTED**`.
 
 ## Limits
 
+- The integration talks to the hub over plain `ws://`, so the token crosses the LAN in clear text. Keep the hub on a
+  trusted LAN and never forward its port.
 - The hub serves at most 3 WebSocket connections at once. Home Assistant uses one, and every open hub web page uses
   one more, so keep few hub tabs open. When all 3 are taken, Home Assistant cannot connect until one closes.
 - Device timers, Zigbee groups and firmware updates are not in Home Assistant yet. Use the hub's web UI for them.

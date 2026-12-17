@@ -18,9 +18,10 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
   - **Setup:** by host and port (`192.168.1.x` or `zhac.local`), or by discovery (zeroconf, `_http._tcp` names
     starting with `zhac`). The API token is needed only when the hub has sign-in on; the manual form always shows the
     optional field. The hub is recognised by its hardware address, so a new IP address updates the entry instead of
-    adding a second one (for a hub with sign-in on, discovery asks for the token first). **Reauth:** a token the
-    hub no longer accepts (for example after the admin password changed) opens a sign-in card for the new one; it
-    refuses an address that now belongs to another hub.
+    adding a second one (for a hub with sign-in on, discovery asks for the token first). Several hubs can be set up
+    side by side; the hub's own devices (Alarm, Hub Sound, Hub I/O) show up once for each hub. **Reauth:** a token
+    the hub no longer accepts (for example after the admin password changed) opens a sign-in card for the new one;
+    it refuses an address that now belongs to another hub.
   - **Entities (12 platforms):** `binary_sensor`, `climate`, `cover`, `event`, `fan`, `light`, `lock`, `number`,
     `select`, `sensor`, `switch`, `text`. They are built from what each device exposes, with the same choices as the
     hub's MQTT discovery (thermostat, light, cover, lock and fan are composed from several exposes; one light per
@@ -31,13 +32,16 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
   - **Service `zhac.permit_join`:** opens the Zigbee network for `duration` seconds (0 to 254, default 254; 0 closes
     it), on every hub or on the one `config_entry_id` names. Hubs that are away do not keep the others closed.
   - **Diagnostics:** the hub and its devices as the integration sees them. The host, the token, the hub's hardware
-    address, IP addresses and every device address (also inside names) are redacted.
+    address, IP addresses, every device address (also inside names) and the PINs of keypads and locks are redacted.
   - **Reconnect:** the connection is pinged every 30 seconds. After a drop the entities turn unavailable, and the
     integration retries after 1 second, doubling up to once a minute, then reads the hub again so that devices added
-    or removed meanwhile match. A hub that refuses the token starts the reauth flow instead of retrying.
-  - Devices removed on the hub are removed from Home Assistant.
-  - **Limits:** the hub serves at most 3 WebSocket clients at once (each open hub web page counts). No device
-    timers, Zigbee groups or firmware updates yet; no light transitions or cover tilt buttons yet. The hub's MQTT
-    discovery still works side by side, but with both on, every device shows twice.
+    or removed meanwhile match. A hub that refuses the token is tried once more after 65 seconds (a lockout of Home
+    Assistant's address is over by then), then the reauth flow starts.
+  - Devices removed on the hub are removed from Home Assistant, also those removed while Home Assistant was not
+    running. A device the hub no longer has can also be deleted by hand.
+  - **Limits:** the link to the hub is plain `ws://`, so the token crosses the LAN in clear text: keep the hub on a
+    trusted LAN and never forward its port. The hub serves at most 3 WebSocket clients at once (each open hub web
+    page counts). No device timers, Zigbee groups or firmware updates yet; no light transitions or cover tilt buttons
+    yet. The hub's MQTT discovery still works side by side, but with both on, every device shows twice.
 - **CI** (GitHub Actions, on push and pull request): hassfest, HACS validation (category integration) and the test
   suite with `ruff check`.

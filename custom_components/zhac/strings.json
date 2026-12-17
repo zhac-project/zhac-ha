@@ -12,7 +12,7 @@
         },
         "data_description": {
           "host": "The hub's IP address (recommended) or its .local name, e.g. zhac.local.",
-          "port": "The port of the hub's web interface. 80, unless the hub is behind a port forward or a proxy.",
+          "port": "The port of the hub's web interface: 80.",
           "token": "Leave empty when sign-in is turned off on the hub."
         }
       },
