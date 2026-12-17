@@ -45,5 +45,9 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
     trusted LAN and never forward its port. The hub serves at most 3 WebSocket clients at once (each open hub web
     page counts). No device timers, Zigbee groups or firmware updates yet; no light transitions or cover tilt buttons
     yet. The hub's MQTT discovery still works side by side, but with both on, every device shows twice.
+  - **API version:** the integration reads the hub's API version at sign-in. A hub on API 1.x, or one from before the
+    API version (v2026121601 and older), is supported. A hub on a newer major version is not set up: a repair issue
+    asks to update the integration, and setup is not retried. A hub that comes back from an update on such a version
+    shows the same issue. A version the integration cannot read is treated as an older hub and logged once.
 - **CI** (GitHub Actions, on push and pull request): hassfest, HACS validation (category integration) and the test
   suite with `ruff check`.
