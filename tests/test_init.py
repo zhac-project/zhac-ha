@@ -160,6 +160,18 @@ async def test_a_supported_api_on_a_later_setup_deletes_the_issue(
     assert issue(hass, config_entry) is None
 
 
+async def test_removing_an_entry_drops_its_unsupported_api_issue(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.api_version = "2.0"
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert issue(hass, config_entry) is not None
+    await hass.config_entries.async_remove(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert issue(hass, config_entry) is None
+
+
 async def test_setup_against_a_hub_before_the_contract(
     hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
 ) -> None:

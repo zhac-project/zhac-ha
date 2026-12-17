@@ -145,6 +145,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> boo
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> None:
+    """Deleting an entry that failed on a newer-major hub must not leave its repair card behind."""
+    ir.async_delete_issue(hass, DOMAIN, f"unsupported_api_{entry.entry_id}")
+
+
 async def async_remove_config_entry_device(hass: HomeAssistant, entry: ZhacConfigEntry, device: dr.DeviceEntry) -> bool:
     """The delete button of a device: for one the hub no longer has, never for the hub itself or one it has."""
     if entry.state is ConfigEntryState.LOADED:
