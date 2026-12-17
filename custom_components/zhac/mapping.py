@@ -85,6 +85,11 @@ class EntitySpec:
     extra: Mapping[str, Any] = field(default_factory=dict)
 
 
+# The hub's support level of a device (device.get `support`), as a sensor of its own: not an expose, so build_entities
+# never makes it; the hub adds it to a device that reports a level.
+SUPPORT_SPEC = EntitySpec(platform="sensor", key="support", name="Support", keys={}, entity_category="diagnostic")
+
+
 @dataclass(slots=True)
 class _Expose:
     name: str
