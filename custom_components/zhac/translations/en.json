@@ -46,6 +46,11 @@
       "wrong_hub": "The address now belongs to another hub."
     }
   },
+  "device_automation": {
+    "trigger_type": {
+      "action": "Action \"{subtype}\""
+    }
+  },
   "exceptions": {
     "no_hub": {
       "message": "No loaded ZHAC hub matches."
