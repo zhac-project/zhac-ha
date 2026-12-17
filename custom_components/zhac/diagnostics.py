@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Diagnostics: the hub and its devices as the integration sees them, without secrets or identities."""
+"""Diagnostics: the hub and its devices as the integration sees them, without secrets, PINs or identities."""
 
 import re
 from collections.abc import Mapping
@@ -20,13 +20,31 @@ TO_REDACT = {CONF_TOKEN, CONF_HOST, "mac", "ip", "ieee", "ieee_hex"}
 # (a device nobody named is called by its IEEE).
 _IEEE = re.compile(r"(?<![0-9a-fA-F])(?:(?:0x)?[0-9a-fA-F]{16}|(?:[0-9a-fA-F]{2}[:-]){7}[0-9a-fA-F]{2})(?![0-9a-fA-F])")
 
+# Keypad and lock PINs, which the hub pushes to its local clients with the press (zcl_attribute.h kZclSecretKeys).
+_SECRET_KEYS = (
+    "action_code",
+    "pin_code",
+    "unlock_door",
+    "unlock_door_with_timeout",
+    "ephemeral_pin_code",
+    "admin_code",
+    "last_added_user_code",
+)
+
+
+def _is_secret(key: Any) -> bool:
+    """zcl_attr_key_is_secret: a secret key itself, or on one endpoint (`<key>_<label>`, any label but an empty one)."""
+    return isinstance(key, str) and any(
+        key == secret or (key.startswith(f"{secret}_") and len(key) > len(secret) + 1) for secret in _SECRET_KEYS
+    )
+
 
 def _scrub(value: Any) -> Any:
-    """`value` as plain lists and dicts, with every IEEE in a string, at any depth, replaced."""
+    """`value` as plain lists and dicts, with every secret's value and every IEEE in a string, at any depth, replaced."""
     if isinstance(value, str):
         return _IEEE.sub(REDACTED, value)
     if isinstance(value, Mapping):
-        return {_scrub(key): _scrub(item) for key, item in value.items()}
+        return {_scrub(key): REDACTED if _is_secret(key) else _scrub(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_scrub(item) for item in value]
     return value

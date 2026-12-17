@@ -73,3 +73,36 @@ async def test_diagnostics_redacts_token_and_ieee(
     assert lamp["specs"][0]["key"] == "state"
     assert lamp["offline"] is False
     assert lamp["local"] is False
+
+
+async def test_diagnostics_redacts_keypad_and_lock_pins(
+    hass: HomeAssistant,
+    fake_hub: FakeHub,
+    config_entry: MockConfigEntry,
+    setup_entry: Callable[[MockConfigEntry], Awaitable[None]],
+) -> None:
+    # The hub pushes these to its local clients with the press (zcl_attr_key_is_secret), so the device holds them.
+    fake_hub.devices[IEEE_A] = device_row(
+        IEEE_A,
+        name="Keypad",
+        attrs={
+            "action": "arm_all_zones",
+            "action_code": "1234",
+            "pin_code_l1": "0000",
+            "admin_code_2": "9999",
+            "pin_code_": "x",  # no label after the "_": not a secret key
+            "pin_codes": "x",
+            "users": [{"unlock_door": "4321"}],  # at any depth
+        },
+    )
+    await setup_entry(config_entry)
+    diagnostics = await async_get_config_entry_diagnostics(hass, config_entry)
+    assert diagnostics["devices"][0]["attrs"] == {
+        "action": "arm_all_zones",
+        "action_code": REDACTED,
+        "pin_code_l1": REDACTED,
+        "admin_code_2": REDACTED,
+        "pin_code_": "x",
+        "pin_codes": "x",
+        "users": [{"unlock_door": REDACTED}],
+    }
