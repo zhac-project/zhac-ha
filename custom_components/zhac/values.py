@@ -14,7 +14,7 @@ Value shapes the hub takes over `device.attr.set` (device_cmd_json.cpp `device_c
 a float or a string; an object or an array only as its JSON text. So a colour is a string, never a list:
 `color_xy` "x,y" (CIE 1931) and `color_hs` "h,s" (0-360, 0-100), `parse_pair` in _shared.cpp (`tz_color`).
 
-Home Assistant words: brightness 0-255, colour temperature in kelvin (the hub's is mireds: kelvin = 1e6 / mired),
+Home Assistant words: brightness 0-255, colour temperature in kelvin (the hub's is mireds; both ways floor(1e6 / x), as HA's util),
 cover position and tilt 0-100 (the hub's range is the expose's: position_closed..position_open, tilt_min..tilt_max).
 
 Roles are the keys of `EntitySpec.keys` (mapping.py); a role a spec does not have is a ValueError.
@@ -221,7 +221,7 @@ def light_state(spec: EntitySpec, attrs: Mapping[str, Any]) -> LightState:
         on=is_on(spec, _attr(spec, attrs, "state")),
         brightness=None if brightness is None else min(round(brightness / scale * 255), 255),
         color_mode=mode if mode in modes else modes[0],
-        color_temp_kelvin=round(1_000_000 / mired) if mired and mired > 0 else None,
+        color_temp_kelvin=math.floor(1_000_000 / mired) if mired and mired > 0 else None,
         xy=_pair(_attr(spec, attrs, "color_xy")),
         hs=_pair(_attr(spec, attrs, "color_hs")),
     )
@@ -246,7 +246,7 @@ def light_on_values(
     if color_temp_kelvin is not None:
         if color_temp_kelvin <= 0:
             raise ValueError(f"colour temperature must be above 0 K, got {color_temp_kelvin}")
-        values[_key(spec, "color_temp")] = round(1_000_000 / color_temp_kelvin)
+        values[_key(spec, "color_temp")] = math.floor(1_000_000 / color_temp_kelvin)
     if xy is not None:
         values[_key(spec, "color_xy")] = _pair_text(xy)
     if hs is not None:

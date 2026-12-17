@@ -291,11 +291,12 @@ def test_light_on_values_style_goes_before_the_switch_on():
 def test_light_color_temp_kelvin_to_mired():
     s = spec(LIGHT)
     assert light_on_values(s, color_temp_kelvin=2700)["color_temp"] == 370
-    assert light_on_values(s, color_temp_kelvin=6500)["color_temp"] == 154
+    assert light_on_values(s, color_temp_kelvin=6500)["color_temp"] == 153  # floor(153.8), as HA's util: not 154
     assert type(light_on_values(s, color_temp_kelvin=2700)["color_temp"]) is int
     with pytest.raises(ValueError):
         light_on_values(s, color_temp_kelvin=0)
-    assert light_state(s, {"color_temp": 370}).color_temp_kelvin == 2703  # round(1e6 / 370)
+    assert light_state(s, {"color_temp": 370}).color_temp_kelvin == 2702  # floor(2702.7)
+    assert light_state(s, {"color_temp": 153}).color_temp_kelvin == 6535  # floor(6535.9), not 6536
     assert light_state(s, {"color_temp": 250}).color_temp_kelvin == 4000
     assert light_state(s, {"color_temp": 0}).color_temp_kelvin is None
 
@@ -322,7 +323,7 @@ def test_light_state_reads_the_hubs_values():
         "color_hs": "30.5,40.0",
         "color_mode": "xy",
     }
-    assert light_state(s, attrs) == LightState(True, 255, "xy", 2703, (0.3127, 0.329), (30.5, 40.0))
+    assert light_state(s, attrs) == LightState(True, 255, "xy", 2702, (0.3127, 0.329), (30.5, 40.0))
     assert light_state(s, {**attrs, "state": False, "brightness": 0}).on is False
     assert light_state(s, {**attrs, "state": False, "brightness": 0}).brightness == 0
     assert light_state(s, {**attrs, "color_mode": "hs"}).color_mode == "hs"
