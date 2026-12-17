@@ -35,7 +35,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Cannot connect to the hub. Check the address and the port, and use the hub's IP address.",
+      "cannot_connect": "Couldn't connect to the hub. Check the address: use the hub's IP address if its name doesn't work.",
       "invalid_auth": "The hub did not accept the token."
     },
     "abort": {
