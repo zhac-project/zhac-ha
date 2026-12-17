@@ -329,8 +329,10 @@ async def test_cover_only_offers_what_the_device_can_do(
         await hass.services.async_call("cover", "stop_cover", {"entity_id": cover}, blocking=True)
     await hass.services.async_call("cover", "set_cover_position", {"entity_id": cover, "position": 35}, blocking=True)
     assert fake_hub.calls == sent({"position": 89})  # round(0.35 * 254) in the device's range
+    await push(fake_hub, position=89)  # what the hub reports once it has the 35 % written above
+    await until(lambda: get_state(hass, cover).attributes["current_position"] == 35)  # reads back as set
     await push(fake_hub, position=253)
-    await until(lambda: get_state(hass, cover).attributes["current_position"] == 99)  # rounded down, as HA's MQTT cover
+    await until(lambda: get_state(hass, cover).attributes["current_position"] == 100)  # to the nearest percent
 
 
 async def test_cover_without_stop_word_has_no_stop(

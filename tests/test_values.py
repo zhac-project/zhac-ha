@@ -508,22 +508,50 @@ def test_cover_state_stop_keeps_what_was_shown():
     assert cover_state(s, {}, was_closed=True).is_closed is None  # only a stop keeps it
 
 
-@pytest.mark.parametrize(("lo", "hi"), [(0, 100), (0, 254), (1, 254), (0, 90), (100, 0), (255, 0), (10, 90), (5, 250)])
-def test_cover_ranges_convert_as_ha_mqtt_covers_do(lo, hi):
-    # HA's MQTT cover reads (position_closed + 1, position_open) as 1-100 with ranged_value_to_percentage (it rounds
-    # down) and writes with round(percentage_to_ranged_value(...)); the same range here, whatever the ends.
-    spec_ = EntitySpec(
+def _position_spec(lo, hi) -> EntitySpec:
+    return EntitySpec(
         "cover", "cover", None, {"position": "position", "tilt": "tilt"},
         extra={"position_closed": lo, "position_open": hi, "tilt_min": lo, "tilt_max": hi},
     )  # fmt: skip
+
+
+@pytest.mark.parametrize(("lo", "hi"), [(0, 254), (5, 250), (255, 0)])
+def test_cover_position_round_trip_is_exact(lo, hi):
+    # A position the user sets reads back as the same percentage (a range of 101 or more states has room for each).
+    s = _position_spec(lo, hi)
+    for percent in range(101):
+        raw = cover_values(s, position=percent)["position"]
+        assert cover_state(s, {"position": raw}).position == percent, (percent, raw)
+        assert cover_state(s, {"tilt": raw}).tilt == percent, (percent, raw)
+
+
+def test_cover_position_round_trip_in_a_narrow_range():
+    # 0..90 has 91 states for 101 percentages, so some share a value; none is off by more than 1, and every value the
+    # device can report survives being read and written back.
+    s = _position_spec(0, 90)
+    for percent in range(101):
+        raw = cover_values(s, position=percent)["position"]
+        assert abs(cover_state(s, {"position": raw}).position - percent) <= 1, (percent, raw)
+    for raw in range(91):
+        percent = cover_state(s, {"position": raw}).position
+        assert cover_values(s, position=percent) == {"position": raw}, raw
+
+
+@pytest.mark.parametrize(("lo", "hi"), [(0, 100), (0, 254), (1, 254), (0, 90), (100, 0), (255, 0), (10, 90), (5, 250)])
+def test_cover_ranges_convert_close_to_ha_mqtt_covers(lo, hi):
+    # HA's MQTT cover reads (position_closed + 1, position_open) as 1-100 with ranged_value_to_percentage (it rounds
+    # down) and writes with round(percentage_to_ranged_value(...)). A write is the same here, whatever the ends; a
+    # read rounds to the nearest instead (so a set position reads back as set): the same or 1 % above HA's.
+    spec_ = _position_spec(lo, hi)
     for percent in range(101):
         want = round(percentage_to_ranged_value((lo + 1, hi), percent))
         assert cover_values(spec_, position=percent) == {"position": want}, percent
         assert cover_values(spec_, tilt=percent)["tilt"] == want, percent
     for raw in range(min(lo, hi) - 2, max(lo, hi) + 3):
-        want = min(100, max(0, ranged_value_to_percentage((lo + 1, hi), float(raw))))
+        floor = min(100, max(0, ranged_value_to_percentage((lo + 1, hi), float(raw))))
         state = cover_state(spec_, {"position": raw, "tilt": raw})
-        assert (state.position, state.tilt) == (want, want), raw
+        assert state.position == state.tilt, raw
+        assert state.position - floor in (0, 1), raw
 
 
 # --- lock ----------------------------------------------------------------------------------------------------

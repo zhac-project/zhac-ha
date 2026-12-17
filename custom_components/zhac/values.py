@@ -115,15 +115,16 @@ def _pair_text(pair: tuple[float, float]) -> str:
 
 
 def _percent(value: Any, lo: float, hi: float) -> int | None:
-    """A hub value in the range `lo` (0 %) .. `hi` (100 %) as Home Assistant's 0-100, rounded down.
+    """A hub value in the range `lo` (0 %) .. `hi` (100 %) as Home Assistant's 0-100, to the nearest percent.
 
-    The arithmetic of HA's MQTT cover (ranged_value_to_percentage on (lo + 1, hi)): it floors, so a stepped slider
-    can read one below what was set in a wide range; the same here, so a device looks alike through either path.
+    HA's MQTT cover floors here (ranged_value_to_percentage), so a position it set reads back one low for about half
+    of the percentages in a wide range; rounding reads back what was set (`_ranged`'s inverse), and is at most 1 above
+    HA's number.
     """
     n = _number(value)
     if n is None or hi == lo:
         return None
-    return min(max(int((n - lo) * 100 // (hi - lo)), 0), 100)
+    return min(max(round(100 * (n - lo) / (hi - lo)), 0), 100)
 
 
 def _ranged(percent: float, lo: float, hi: float) -> int:
