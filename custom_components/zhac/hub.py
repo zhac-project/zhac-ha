@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .api import AuthFailed, HubClient, HubCommandError, HubError
@@ -34,9 +34,9 @@ class ZhacDevice:
     model: str | None
     local: bool  # the hub's own devices (Hub I/O, Alarm, Hub Sound)
     offline: bool
-    exposes: list[dict[str, Any]]
     attrs: dict[str, Any]
-    specs: list[EntitySpec]
+    exposes: list[dict[str, Any]] = field(default_factory=list)  # as the hub last sent them
+    specs: list[EntitySpec] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -267,9 +267,12 @@ class ZhacHub:
             raise HubError(f"unexpected reply: {err!r}") from err
 
     def _store(self, ieee_hex: str, row: dict[str, Any]) -> None:
-        """Make `devices[ieee_hex]` match a device.get row: the known object is updated in place."""
+        """Make `devices[ieee_hex]` match a device.get row: the known object is updated in place.
+
+        A row without an `exposes` list (the hub leaves the key out when it is short of memory) keeps the specs read
+        before, so the device's entities stay, with their names and areas; an empty list is the hub's word.
+        """
         ieee = row.get("ieee") or f"0x{ieee_hex.upper()}"  # the hub's own format, should a row lack it
-        exposes = row.get("exposes") if isinstance(row.get("exposes"), list) else []
         attrs = row.get("attrs") if isinstance(row.get("attrs"), dict) else {}
         fields: dict[str, Any] = {
             "ieee": ieee,
@@ -278,10 +281,10 @@ class ZhacHub:
             "model": row.get("model") or None,
             "local": bool(row.get("local")),
             "offline": bool(row.get("offline")),
-            "exposes": exposes,
             "attrs": dict(attrs),
-            "specs": build_entities(exposes),
         }
+        if isinstance(exposes := row.get("exposes"), list):
+            fields |= {"exposes": exposes, "specs": build_entities(exposes)}
         if (device := self.devices.get(ieee_hex)) is None:
             self.devices[ieee_hex] = ZhacDevice(ieee_hex=ieee_hex, **fields)
         else:

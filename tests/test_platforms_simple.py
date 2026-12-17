@@ -417,6 +417,29 @@ async def test_updated_device_adds_and_drops_entities(
     assert get_state(hass, mode).state == "c"
 
 
+async def test_a_reply_without_exposes_keeps_the_entities(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    await start(fake_hub, config_entry, setup_entry, [numeric("temperature", unit="°C")], {"temperature": 20})
+    registry = er.async_get(hass)
+    temperature = entity_id(hass, "sensor", HEX_A, "temperature")
+    registry.async_update_entity(temperature, name="Kitchen")  # the user's own name must survive
+
+    # The hub leaves `exposes` out of device.get when it is short of memory: the device keeps what it had.
+    del fake_hub.devices[IEEE_A]["exposes"]
+    fake_hub.devices[IEEE_A]["attrs"] = {"temperature": 21}
+    await fake_hub.push("device.added", {"ieee": IEEE_A})
+    await until(lambda: get_state(hass, temperature).state == "21")
+    await hass.async_block_till_done()
+    registered = registry.async_get(temperature)
+    assert registered is not None and registered.name == "Kitchen"
+
+    # An empty list is the hub's word: the device has no exposes now.
+    fake_hub.devices[IEEE_A]["exposes"] = []
+    await fake_hub.push("device.added", {"ieee": IEEE_A})
+    await until(lambda: registry.async_get(temperature) is None)
+
+
 async def test_duplicate_unique_id_is_skipped_with_a_warning(
     hass: HomeAssistant,
     fake_hub: FakeHub,
