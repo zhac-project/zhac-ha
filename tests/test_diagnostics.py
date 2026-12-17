@@ -106,3 +106,17 @@ async def test_diagnostics_redacts_keypad_and_lock_pins(
         "pin_codes": "x",
         "users": [{"unlock_door": REDACTED}],
     }
+
+
+async def test_diagnostics_include_support(
+    hass: HomeAssistant,
+    fake_hub: FakeHub,
+    config_entry: MockConfigEntry,
+    setup_entry: Callable[[MockConfigEntry], Awaitable[None]],
+) -> None:
+    gaps = [{"reason": "unmapped_cluster", "ep": 1, "cluster": 1794}]
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A) | {"support": "generic_partial", "support_gaps": gaps}
+    await setup_entry(config_entry)
+    diagnostics = await async_get_config_entry_diagnostics(hass, config_entry)
+    assert diagnostics["devices"][0]["support"] == "generic_partial"
+    assert diagnostics["devices"][0]["support_gaps"] == gaps

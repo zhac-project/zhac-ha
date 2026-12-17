@@ -15,6 +15,8 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from custom_components.zhac.const import DOMAIN, EVENT_ACTION
+from custom_components.zhac.mapping import SUPPORT_SPEC
+from custom_components.zhac.sensor import ZhacSupportSensor
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations", "unload_entries")
 
@@ -24,6 +26,7 @@ IEEE_A = "0x00124B0001000001"
 IEEE_B = "0x00124B0001000002"
 HEX_A = "00124b0001000001"
 HEX_B = "00124b0001000002"
+GAPS = [{"reason": "unmapped_cluster", "ep": 1, "cluster": 1794}]
 
 
 def numeric(name: str, access: int = 1, **fields: Any) -> dict[str, Any]:
@@ -460,3 +463,51 @@ async def test_duplicate_unique_id_is_skipped_with_a_warning(
     assert get_state(hass, "sensor.probe_temperature").attributes["unit_of_measurement"] == "°C"  # the first one
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING and f"{HEX_A}_temperature" in r.getMessage()]
     assert len(warnings) == 1
+
+
+async def test_support_sensor_is_a_disabled_diagnostic(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A) | {"support": "generic_partial", "support_gaps": GAPS}
+    await setup_entry(config_entry)
+
+    entry = er.async_get(hass).async_get(entity_id(hass, "sensor", HEX_A, "support"))
+    assert entry is not None
+    assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert entry.entity_category == "diagnostic"
+
+
+async def test_support_sensor_follows_device_get(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A) | {"support": "generic_partial", "support_gaps": GAPS}
+    await setup_entry(config_entry)
+    hub = config_entry.runtime_data
+    sensor = ZhacSupportSensor(hub, hub.devices[HEX_A], SUPPORT_SPEC)
+    assert sensor.native_value == "generic_partial"
+    assert sensor.extra_state_attributes == {"gaps": GAPS}
+
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A) | {"support": "definition", "support_gaps": []}
+    await fake_hub.push("device.added", {"ieee": IEEE_A})
+    await until(lambda: sensor.native_value == "definition")
+    assert sensor.extra_state_attributes == {"gaps": []}
+
+
+async def test_no_support_sensor_without_support(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A)  # an older hub, or a local device: no support
+    await setup_entry(config_entry)
+
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{HEX_A}_support") is None
+
+
+async def test_malformed_support_is_ignored(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A) | {"support": 3, "support_gaps": "x"}
+    await setup_entry(config_entry)
+
+    device = config_entry.runtime_data.devices[HEX_A]
+    assert (device.support, device.support_gaps) == (None, [])
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{HEX_A}_support") is None

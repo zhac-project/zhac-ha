@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Diagnostics: the hub and its devices as the integration sees them, without secrets, PINs or identities."""
+"""Diagnostics: the hub and its devices as the integration sees them, without secrets, PINs or identities.
+
+A device's `support` and `support_gaps` are as of the last snapshot or `device.added`: a fresh `device.get` for every
+device on every download is not cheap.
+"""
 
 import re
 from collections.abc import Mapping
@@ -65,6 +69,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ZhacCon
                 "exposes": device.exposes,
                 "attrs": device.attrs,
                 "specs": [asdict(spec) for spec in device.specs],
+                "support": device.support,
+                "support_gaps": device.support_gaps,
             }
             for device in hub.devices.values()
         ],

@@ -33,6 +33,9 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
     it), on every hub or on the one `config_entry_id` names. Hubs that are away do not keep the others closed.
   - **Diagnostics:** the hub and its devices as the integration sees them. The host, the token, the hub's hardware
     address, IP addresses, every device address (also inside names) and the PINs of keypads and locks are redacted.
+  - **Support sensor:** a diagnostic sensor "Support" for each device whose hub reports a support level, disabled by
+    default (an older hub has none). Its state is that level, and its attribute `gaps` lists what the hub misses. The diagnostics download
+    includes both, as of the last time the integration read the device.
   - **Reconnect:** the connection is pinged every 30 seconds. After a drop the entities turn unavailable, and the
     integration retries after 1 second, doubling up to once a minute, then reads the hub again so that devices added
     or removed meanwhile match. A hub that refuses the token is tried once more after 65 seconds (a lockout of Home

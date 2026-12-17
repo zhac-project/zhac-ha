@@ -24,7 +24,7 @@ from homeassistant.helpers.device_registry import format_mac
 
 from .api import AuthFailed, HubClient, HubCommandError, HubError
 from .const import AUTH_RETRY_S, KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
-from .mapping import EntitySpec, build_entities
+from .mapping import SUPPORT_SPEC, EntitySpec, build_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +41,8 @@ class ZhacDevice:
     attrs: dict[str, Any]
     exposes: list[dict[str, Any]] = field(default_factory=list)  # as the hub last sent them
     specs: list[EntitySpec] = field(default_factory=list)
+    support: str | None = None  # device.get "support"; None from an older hub or for a local device
+    support_gaps: list[dict[str, Any]] = field(default_factory=list)  # device.get "support_gaps", as sent
 
 
 @dataclass(frozen=True)
@@ -302,6 +304,7 @@ class ZhacHub:
         """
         ieee = row.get("ieee") or f"0x{ieee_hex.upper()}"  # the hub's own format, should a row lack it
         attrs = row.get("attrs") if isinstance(row.get("attrs"), dict) else {}
+        support = row.get("support") if isinstance(row.get("support"), str) else None
         fields: dict[str, Any] = {
             "ieee": ieee,
             "name": str(row.get("name") or row.get("friendly") or ieee),
@@ -310,9 +313,12 @@ class ZhacHub:
             "local": bool(row.get("local")),
             "offline": bool(row.get("offline")),
             "attrs": dict(attrs),
+            "support": support,
+            "support_gaps": gaps if isinstance(gaps := row.get("support_gaps"), list) else [],
         }
         if isinstance(exposes := row.get("exposes"), list):
-            fields |= {"exposes": exposes, "specs": build_entities(exposes)}
+            specs = build_entities(exposes) + ([SUPPORT_SPEC] if support is not None else [])
+            fields |= {"exposes": exposes, "specs": specs}
         if (device := self.devices.get(ieee_hex)) is None:
             self.devices[ieee_hex] = ZhacDevice(ieee_hex=ieee_hex, **fields)
         else:
