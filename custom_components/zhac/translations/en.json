@@ -23,12 +23,27 @@
           "token": "Sign-in token"
         },
         "data_description": {
-          "token": "The hub has sign-in turned on: enter its token."
+          "token": "The hub has sign-in turned on: enter its token, or leave it empty to press the button on the hub."
         }
       },
       "reauth_confirm": {
         "title": "Sign in to the ZHAC hub again",
-        "description": "The ZHAC hub {name} did not accept the token. Enter the current token.",
+        "description": "The ZHAC hub {name} did not accept the token. Enter the current token, or leave it empty to press the button on the hub.",
+        "data": {
+          "token": "Sign-in token"
+        }
+      },
+      "auth_method": {
+        "title": "Sign in to the ZHAC hub",
+        "description": "The ZHAC hub {name} has sign-in turned on. Press the button on the hub, or enter its token.",
+        "menu_options": {
+          "pair": "Press the button on the hub",
+          "token": "Enter the token"
+        }
+      },
+      "token": {
+        "title": "Enter the sign-in token",
+        "description": "The sign-in token of the ZHAC hub {name}.",
         "data": {
           "token": "Sign-in token"
         }
@@ -36,14 +51,19 @@
     },
     "error": {
       "cannot_connect": "Couldn't connect to the hub. Check the address: use the hub's IP address if its name doesn't work.",
-      "invalid_auth": "The hub did not accept the token."
+      "invalid_auth": "The hub did not accept the token.",
+      "no_button": "This hub has no button to press. Enter the sign-in token instead."
     },
     "abort": {
       "already_configured": "This hub is already set up. Its address was updated.",
       "cannot_connect": "Couldn't reach the hub.",
       "not_zhac_device": "This device is not a ZHAC hub.",
       "reauth_successful": "The token was updated.",
-      "wrong_hub": "The address now belongs to another hub."
+      "wrong_hub": "The address now belongs to another hub.",
+      "pair_expired": "The hub's button was not held in time. Start again."
+    },
+    "progress": {
+      "press_button": "Press and hold the hub's BOOT button for 3 to 10 seconds, then release it. You have one minute."
     }
   },
   "device_automation": {

@@ -10,6 +10,12 @@ all; `error_cmds` are refused; `hold_cmds` are answered only when the test calls
 A successful auth answers `{"data": {"api_version": <api_version>}}`; with `api_version` None, a bare ok, as a hub from
 before the API contract does.
 
+The hub's two public REST routes for pairing with its button (auth.cpp) are served too: `POST /api/auth/pair` and
+`GET /api/auth/pair/<request_id>`. `pair_button` False answers 501 `no_button`, `pair_busy` 409 `pair_busy`, and a hub
+with sign-in off (`token` None) `{"ok": true, "auth": false}`. Each poll answers the next status of `pair_script`
+("pending", "approved", "expired"; the last one repeats); "approved" carries `pair_token` (default: the hub's token)
+once, after which the id is unknown (404). `pair_calls` records ("POST", body) and ("GET", request_id).
+
 Not modelled: the 5 s sign-in deadline and the three-client limit.
 """
 
@@ -116,6 +122,14 @@ class FakeHub:
         self.pings = 0  # pings answered or not
         self.net_status_reads = 0  # net.status asked once signed in
         self.refused_sign_ins: list[float] = []  # time.monotonic() of each auth refused for its token
+        self.pair_button = True  # the board has the pairing button; False: 501 no_button
+        self.pair_busy = False  # a request is already open: 409 pair_busy
+        self.pair_script: list[str] = ["approved"]  # the status each poll answers, in order; the last one repeats
+        self.pair_token: str | None = None  # what "approved" hands out; None: the hub's own token
+        self.pair_calls: list[tuple[str, Any]] = []  # ("POST", body) and ("GET", request_id)
+        self.pair_request_id = "0123456789abcdef0123456789abcdef"
+        self._pair_polls = 0
+        self._pair_taken = False
         self.silent_cmds: set[str] = set()  # commands that get no reply (a request timeout)
         self.error_cmds: dict[str, str] = {}  # command -> the err text it is refused with (once signed in)
         self.hold_cmds: set[str] = set()  # commands whose reply waits in `held` until release_held
@@ -150,6 +164,8 @@ class FakeHub:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_get("/ws", self._handle_ws)
+        app.router.add_post("/api/auth/pair", self._pair_start)
+        app.router.add_get("/api/auth/pair/{request_id}", self._pair_poll)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, self.host, self.port).start()
@@ -182,6 +198,30 @@ class FakeHub:
     async def drop_clients(self) -> None:
         """Close every socket from the hub's side."""
         await asyncio.gather(*(ws.close() for ws in list(self._clients)))
+
+    async def _pair_start(self, request: web.Request) -> web.Response:
+        self.pair_calls.append(("POST", await request.json()))
+        if self.token is None:
+            return web.json_response({"ok": True, "auth": False})
+        if not self.pair_button:
+            return web.json_response({"error": "no_button"}, status=501)
+        if self.pair_busy:
+            return web.json_response({"error": "pair_busy"}, status=409)
+        self._pair_polls = 0
+        self._pair_taken = False
+        return web.json_response({"request_id": self.pair_request_id, "expires_in": 60})
+
+    async def _pair_poll(self, request: web.Request) -> web.Response:
+        request_id = request.match_info["request_id"]
+        self.pair_calls.append(("GET", request_id))
+        if request_id != self.pair_request_id or self._pair_taken:
+            return web.json_response({"error": "unknown_request"}, status=404)
+        status = self.pair_script[min(self._pair_polls, len(self.pair_script) - 1)]
+        self._pair_polls += 1
+        if status != "approved":
+            return web.json_response({"status": status})
+        self._pair_taken = True
+        return web.json_response({"status": "approved", "token": self.pair_token or self.token or ""})
 
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse()

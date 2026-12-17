@@ -10,6 +10,10 @@ it on answers "auth failed" to a wrong one and "auth required" to any other firs
 
 Keeping the socket alive (pings) and reconnecting after a drop are the coordinator's job; this class reports the
 drop to its close listeners and fails the requests in flight.
+
+`async_pair` is the way to the token without typing it: two REST calls the hub answers without a token
+(`POST /api/auth/pair`, then `GET /api/auth/pair/<request_id>`), the second of which hands the token over once, after
+the owner has held the hub's button for 3 to 10 seconds. The token never goes into an exception or a log line.
 """
 
 import asyncio
@@ -22,11 +26,13 @@ from typing import Any
 
 import aiohttp
 
-from .const import DEFAULT_PORT, REQUEST_TIMEOUT_S, SUPPORTED_API_MAJOR, WS_PATH
+from .const import DEFAULT_PORT, PAIR_PATH, REQUEST_TIMEOUT_S, SUPPORTED_API_MAJOR, WS_PATH
 
 _LOGGER = logging.getLogger(__name__)
 
 _AUTH_ERRORS = ("auth failed", "auth required")
+_PAIR_ID = re.compile(r"[0-9a-f]{32}")
+_PAIR_ID = re.compile(r"[0-9a-f]{32}")  # the hub's request id; it goes into a URL, so nothing else is accepted
 _API_VERSION = re.compile(r"([0-9]{1,6})\.[0-9]+")  # the major is capped so that int() never meets a huge number
 
 
@@ -40,6 +46,14 @@ class AuthFailed(HubError):
 
 class HubCommandError(HubError):
     """The hub answered `ok: false`; str() is its `err` text."""
+
+
+class PairUnavailable(HubError):
+    """The hub has no pairing button (501): the board has none, or its pin is not set."""
+
+
+class PairExpired(HubError):
+    """The hub's minute ran out before anyone held its button."""
 
 
 # ponytail: the config flow reports this as cannot_connect (a HubError); a message of its own once a major 2 exists.
@@ -214,3 +228,58 @@ class HubClient:
             cb(*args)
         except Exception:
             _LOGGER.exception("listener %r failed", cb)
+
+
+async def _pair_call(session: aiohttp.ClientSession, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+    """One of the hub's pairing calls: its JSON answer. 501 is PairUnavailable, any other non-200 a HubError."""
+    async with session.request(method, url, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S), **kwargs) as resp:
+        try:
+            body = await resp.json(content_type=None)
+        except ValueError:
+            body = None
+        answer = body if isinstance(body, dict) else {}
+        if resp.status != 200:
+            error = answer.get("error")  # the hub's fixed texts: no_button, pair_busy, unknown_request, ...
+            text = f"pair: {str(error)[:60] if isinstance(error, str) and error else f'HTTP {resp.status}'}"
+            raise PairUnavailable(text) if resp.status == 501 else HubError(text)
+        if not answer:
+            raise HubError("pair: the hub's answer is not what a ZHAC hub says")
+        return answer
+
+
+async def async_pair(
+    session: aiohttp.ClientSession,
+    host: str,
+    port: int = DEFAULT_PORT,
+    poll_s: float = 1.0,
+    timeout_s: float = 70.0,
+) -> str:
+    """Ask the hub to pair and wait for its owner to hold the hub's button; the API token, once it is handed over.
+
+    "" when the hub has sign-in off (nothing to pair). Raises PairUnavailable (no button on this hub), PairExpired (the
+    hub's minute passed without a hold) or HubError (busy, locked out, unreachable, or `timeout_s` passed).
+    """
+    base = f"http://{host}:{port}{PAIR_PATH}"
+    try:
+        async with asyncio.timeout(timeout_s):
+            asked = await _pair_call(session, "POST", base, json={})
+            if asked.get("auth") is False:
+                return ""
+            request_id = asked.get("request_id")
+            if not isinstance(request_id, str) or not _PAIR_ID.fullmatch(request_id):
+                raise HubError("pair: the hub's answer is not what a ZHAC hub says")
+            while True:
+                answer = await _pair_call(session, "GET", f"{base}/{request_id}")
+                status = answer.get("status")
+                if status == "approved":
+                    token = answer.get("token")
+                    if not isinstance(token, str):
+                        raise HubError("pair: the hub's answer is not what a ZHAC hub says")
+                    return token
+                if status == "expired":
+                    raise PairExpired("pair: the hub's button was not held in time")
+                await asyncio.sleep(poll_s)  # "pending"
+    except TimeoutError:  # before OSError: it is one
+        raise HubError(f"pair: no answer in {timeout_s} s") from None
+    except (aiohttp.ClientError, OSError) as err:
+        raise HubError(f"pair: {err!r}") from err

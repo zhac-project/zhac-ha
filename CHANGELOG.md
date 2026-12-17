@@ -53,5 +53,10 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
     asks to update the integration, and setup is not retried. A hub that comes back from an update on such a version
     shows the same issue; removing the entry clears it. A version the integration cannot read is treated as an older
     hub and logged once.
+- **Set up with the hub's button**: with sign-in on, the setup card offers "Press the button on the hub" besides
+  entering the token (also for discovery and for a new token after the password changed). The hub hands the token over
+  once, after its BOOT button is held for 3 to 10 seconds within a minute; a hub without a usable button (the P4
+  boards) says so and the card falls back to the token field. Needs a hub firmware with link-button pairing; not
+  tested on hardware yet.
 - **CI** (GitHub Actions, on push and pull request): hassfest, HACS validation (category integration) and the test
   suite with `ruff check`.

@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The config flow: user, zeroconf and reauth, against the fake hub."""
 
+import asyncio
 from ipaddress import ip_address
 from typing import Any
 
 import pytest
-from fake_hub import FakeHub
+from fake_hub import FakeHub, until
 from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
@@ -14,9 +15,16 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.zhac import config_flow
 from custom_components.zhac.const import CONF_TOKEN, DOMAIN
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations", "unload_entries")
+
+
+@pytest.fixture(autouse=True)
+def fast_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wait between two looks at the hub's answer, in milliseconds."""
+    monkeypatch.setattr(config_flow, "PAIR_POLL_S", 0.01)
 
 
 def zeroconf_info(fake_hub: FakeHub, properties: dict[str, Any] | None = None) -> ZeroconfServiceInfo:
@@ -153,9 +161,12 @@ async def test_zeroconf_confirm_asks_for_the_token_when_sign_in_turned_on_meanwh
     assert CONF_TOKEN not in result["data_schema"].schema
     fake_hub.token = "secret"  # sign-in turned on before the user confirmed
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.MENU  # no token typed: the button or the token, not a dead end
+    assert result["step_id"] == "auth_method"
+    assert result["menu_options"] == ["pair", "token"]
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "token"})
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "invalid_auth"}
-    assert CONF_TOKEN in result["data_schema"].schema  # not a dead end
+    assert result["step_id"] == "token"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: "secret"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TOKEN] == "secret"
@@ -244,3 +255,191 @@ async def test_reauth_flow_aborts_when_the_address_now_belongs_to_another_hub(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_hub"
     assert config_entry.data[CONF_TOKEN] == ""
+
+
+# -- the hub's button instead of the token -------------------------------------------------------------------------
+
+
+async def press_button(hass: HomeAssistant, flow_id: str) -> Any:
+    """Choose "Press the button on the hub" in the menu and let the flow run until it is done or stops."""
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "pair"})
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    assert result["step_id"] == "pair"
+    assert result["progress_action"] == "press_button"
+    await hass.async_block_till_done()
+    return await hass.config_entries.flow.async_configure(flow_id)
+
+
+async def test_user_flow_without_token_on_a_signed_in_hub_offers_pair_or_token(
+    hass: HomeAssistant, fake_hub: FakeHub
+) -> None:
+    fake_hub.token = "secret"
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "auth_method"
+    assert result["menu_options"] == ["pair", "token"]
+    # the token path is today's form
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "token"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_TOKEN: "wrong"})
+    assert result["errors"] == {"base": "invalid_auth"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_TOKEN: " secret "})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: "secret"}
+    assert result["result"].unique_id == "aa:bb:cc:dd:ee:ff"
+    assert fake_hub.pair_calls == []  # nothing was asked of the button
+
+
+async def test_user_flow_with_a_wrong_token_still_says_invalid_auth(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: "wrong"}
+    )
+    assert result["type"] is FlowResultType.FORM  # a typed token that is refused is not "no token"
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_pair_flow_creates_entry_with_the_hub_token(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_script = ["pending", "pending", "approved"]
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "zhac-test"
+    assert result["data"] == {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: "secret"}
+    assert result["result"].unique_id == "aa:bb:cc:dd:ee:ff"
+    assert fake_hub.pair_calls[0] == ("POST", {})
+    assert len(fake_hub.pair_calls) == 4  # the ask and three looks
+
+
+async def test_pair_flow_expired_aborts(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_script = ["pending", "expired"]
+    flow_id = await start_user_flow(hass)
+    await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "pair_expired"
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_pair_flow_hub_without_button_falls_back_to_the_token_form(
+    hass: HomeAssistant, fake_hub: FakeHub
+) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_button = False
+    flow_id = await start_user_flow(hass)
+    await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    assert result["errors"] == {"base": "no_button"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_TOKEN: "secret"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TOKEN] == "secret"
+
+
+async def test_pair_flow_a_busy_or_unreachable_hub_is_cannot_connect(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_busy = True
+    flow_id = await start_user_flow(hass)
+    await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "token"
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_pair_flow_closed_while_waiting_cancels_the_wait(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    fake_hub.pair_script = ["pending"]
+    flow_id = await start_user_flow(hass)
+    await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "pair"})
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await until(lambda: len(fake_hub.pair_calls) >= 3)  # it is polling
+    hass.config_entries.flow.async_abort(flow_id)  # the dialog was closed
+    await hass.async_block_till_done()
+    polls = len(fake_hub.pair_calls)
+    await asyncio.sleep(0.1)  # ten poll intervals
+    assert len(fake_hub.pair_calls) == polls  # no task is left polling the hub
+
+
+async def test_reauth_pair_updates_the_token(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry
+) -> None:
+    fake_hub.token = "new-token"
+    config_entry.add_to_hass(hass)
+    result = await config_entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: ""})
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["pair", "token"]
+    result = await press_button(hass, result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data[CONF_TOKEN] == "new-token"
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+
+
+async def test_reauth_pair_of_another_hub_aborts(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry
+) -> None:
+    fake_hub.token = "new-token"
+    fake_hub.net_status_data["mac"] = "11:22:33:44:55:66"  # DHCP gave the entry's address to another hub
+    config_entry.add_to_hass(hass)
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: ""})
+    result = await press_button(hass, result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_hub"
+    assert config_entry.data[CONF_TOKEN] == ""
+
+
+async def test_zeroconf_confirm_offers_pair(hass: HomeAssistant, fake_hub: FakeHub) -> None:
+    fake_hub.token = "secret"
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=zeroconf_info(fake_hub)
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "zeroconf_confirm"
+    assert CONF_TOKEN in result["data_schema"].schema
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_TOKEN: ""})  # no token typed
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["pair", "token"]
+    result = await press_button(hass, result["flow_id"])
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: "secret"}
+    assert result["result"].unique_id == "aa:bb:cc:dd:ee:ff"
+
+
+async def test_pair_with_sign_in_turned_off_meanwhile_creates_an_entry_without_a_token(
+    hass: HomeAssistant, fake_hub: FakeHub
+) -> None:
+    fake_hub.token = "secret"
+    flow_id = await start_user_flow(hass)
+    await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""}
+    )
+    fake_hub.token = None  # the owner turned sign-in off: "nothing to pair" is an answer, not an error
+    result = await press_button(hass, flow_id)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TOKEN] == ""

@@ -11,7 +11,16 @@ import aiohttp
 import pytest
 from fake_hub import FakeHub, device_row, until
 
-from custom_components.zhac.api import AuthFailed, HubClient, HubCommandError, HubError, UnsupportedApi
+from custom_components.zhac.api import (
+    AuthFailed,
+    HubClient,
+    HubCommandError,
+    HubError,
+    PairExpired,
+    PairUnavailable,
+    UnsupportedApi,
+    async_pair,
+)
 
 ConnectFn = Callable[..., Coroutine[Any, Any, HubClient]]
 
@@ -316,3 +325,75 @@ async def test_connect_failing_mid_auth_fires_no_close_listener(
     await asyncio.sleep(0.05)
     assert called == []
     assert not client.connected
+
+
+# -- pairing with the hub's button (REST, no token yet) ------------------------------------------------------------
+
+
+async def test_pair_returns_the_token_once_approved(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_script = ["pending", "pending", "approved"]
+    token = await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert token == "s3cret"
+    assert fake_hub.pair_calls == [("POST", {})] + [("GET", fake_hub.pair_request_id)] * 3
+    client = HubClient(session, fake_hub.host, fake_hub.port, token)  # and it is the token the hub accepts
+    await client.connect()
+    await client.close()
+
+
+async def test_pair_expired_raises(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_script = ["pending", "expired"]
+    with pytest.raises(PairExpired):
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert isinstance(PairExpired("x"), HubError)
+
+
+async def test_pair_without_a_button_raises_unavailable(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_button = False
+    with pytest.raises(PairUnavailable):
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert fake_hub.pair_calls == [("POST", {})]  # nothing polled
+    assert isinstance(PairUnavailable("x"), HubError)
+
+
+async def test_pair_with_sign_in_off_returns_empty_token(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    assert fake_hub.token is None
+    assert await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01) == ""
+    assert fake_hub.pair_calls == [("POST", {})]  # nothing to wait for
+
+
+async def test_pair_busy_is_a_hub_error(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_busy = True
+    with pytest.raises(HubError, match="pair_busy") as busy:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert not isinstance(busy.value, PairUnavailable | PairExpired)
+
+
+async def test_pair_gives_up_when_nobody_presses_the_button(fake_hub: FakeHub, session: aiohttp.ClientSession) -> None:
+    fake_hub.token = "s3cret"
+    fake_hub.pair_script = ["pending"]
+    with pytest.raises(HubError, match="no answer") as late:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01, timeout_s=0.1)
+    assert not isinstance(late.value, PairExpired)
+
+
+async def test_pair_never_puts_the_token_in_an_error_or_a_log(
+    fake_hub: FakeHub, session: aiohttp.ClientSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_hub.token = "s3cret-token-value"
+    caplog.set_level(logging.DEBUG)
+    assert await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01) == "s3cret-token-value"
+    fake_hub.pair_busy = True
+    with pytest.raises(HubError) as err:
+        await async_pair(session, fake_hub.host, fake_hub.port, poll_s=0.01)
+    assert "s3cret-token-value" not in str(err.value) + caplog.text
+
+
+async def test_pair_an_unreachable_hub_is_a_hub_error(
+    fake_hub: FakeHub, session: aiohttp.ClientSession, unused_tcp_port_factory: Callable[[], int]
+) -> None:
+    with pytest.raises(HubError):
+        await async_pair(session, fake_hub.host, unused_tcp_port_factory(), poll_s=0.01)
