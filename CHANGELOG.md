@@ -15,9 +15,10 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
 - **A Home Assistant integration for the ZHAC hub** (domain `zhac`, version 0.1.0, Home Assistant 2026.10 or newer).
   It talks to the hub over the hub's WebSocket API, with no MQTT broker; the connection is push-based, so a change
   on the hub shows in Home Assistant at once.
-  - **Setup:** by host and port (`192.168.1.x` or `zhac-xxxx.local`), or by discovery (zeroconf, `_http._tcp` names
-    starting with `zhac`). The API token is asked for only when the hub has sign-in on. The hub is recognised by its
-    hardware address, so a new IP address updates the entry instead of adding a second one. **Reauth:** a token the
+  - **Setup:** by host and port (`192.168.1.x` or `zhac.local`), or by discovery (zeroconf, `_http._tcp` names
+    starting with `zhac`). The API token is needed only when the hub has sign-in on; the manual form always shows the
+    optional field. The hub is recognised by its hardware address, so a new IP address updates the entry instead of
+    adding a second one (for a hub with sign-in on, discovery asks for the token first). **Reauth:** a token the
     hub no longer accepts (for example after the admin password changed) opens a sign-in card for the new one; it
     refuses an address that now belongs to another hub.
   - **Entities (12 platforms):** `binary_sensor`, `climate`, `cover`, `event`, `fan`, `light`, `lock`, `number`,

@@ -11,8 +11,8 @@
           "token": "Sign-in token"
         },
         "data_description": {
-          "host": "The hub's IP address (recommended) or its .local name, e.g. zhac-xxxx.local.",
-          "port": "The port of the hub's web interface. 80 unless you changed it.",
+          "host": "The hub's IP address (recommended) or its .local name, e.g. zhac.local.",
+          "port": "The port of the hub's web interface. 80, unless the hub is behind a port forward or a proxy.",
           "token": "Leave empty when sign-in is turned off on the hub."
         }
       },
@@ -40,7 +40,7 @@
     },
     "abort": {
       "already_configured": "This hub is already set up. Its address was updated.",
-      "cannot_connect": "Couldn't connect to the hub. Check the address: use the hub's IP address if its name doesn't work.",
+      "cannot_connect": "Couldn't reach the hub.",
       "not_zhac_device": "This device is not a ZHAC hub.",
       "reauth_successful": "The token was updated.",
       "wrong_hub": "The address now belongs to another hub."

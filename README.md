@@ -26,9 +26,10 @@ Open **Settings → Devices & services**.
 - **The hub is found on its own.** Home Assistant lists it as a discovered **ZHAC** hub. Choose **Add**. If sign-in
   is on in the hub, it asks for the API token (see below).
 - **Or add it by hand.** Choose **Add integration**, pick **ZHAC** and fill in:
-  - **Host**: the hub's IP address (for example `192.168.1.x`) or its mDNS name (for example `zhac-xxxx.local`).
-    A hub with sign-in turned off refuses other host names, so do not use a DNS name from your router or a proxy.
-  - **Port**: 80 unless you changed it.
+  - **Host**: the hub's IP address (recommended, for example `192.168.1.x`) or `zhac.local`. Use the IP address if
+    the name doesn't work. A hub with sign-in turned off refuses other host names, so do not use a DNS name from your
+    router or a proxy.
+  - **Port**: 80. The hub's web port is fixed; it differs only behind a port forward or a proxy.
   - **Sign-in token**: the API token, only when sign-in is on in the hub. Leave it empty otherwise.
 
 ### Where to find the API token
@@ -43,7 +44,8 @@ The token is not the admin password. Changing the admin password (card **Admin p
 the token. Home Assistant then asks you to sign in again: enter the new token when it does.
 
 A hub is recognised by its hardware address, not by its IP address: when it comes up under a new address, discovery
-updates the entry instead of adding the hub a second time.
+updates the existing entry instead of adding the hub a second time. For a hub with sign-in on, discovery first asks for
+the API token, then updates the entry.
 
 ## What you get
 
