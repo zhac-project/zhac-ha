@@ -8,7 +8,8 @@ cursor, `device.get` per device); the pushes (`attr.changed`, `attr.bulk`, `devi
 reconnects with back-off and takes a fresh snapshot, telling the listeners what changed. The same client object is
 reused: its listeners survive `connect()`. A snapshot from a hub with another MAC than the entry's is refused like an
 unreachable hub (another hub took over the address): the devices stay as they are, and the retries go on. A refused
-token is tried once more, AUTH_RETRY_S later, never again (the hub locks a peer out after a few).
+token is tried once more, AUTH_RETRY_S later, never again (the hub locks a peer out after a few). A hub that comes
+back on an API major this integration does not know is not retried: the listeners are told, and it stays away.
 
 Everything here runs on the event loop; listeners are plain callbacks, called synchronously.
 """
@@ -22,7 +23,7 @@ from typing import Any
 
 from homeassistant.helpers.device_registry import format_mac
 
-from .api import AuthFailed, HubClient, HubCommandError, HubError
+from .api import AuthFailed, HubClient, HubCommandError, HubError, UnsupportedApi
 from .const import AUTH_RETRY_S, KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
 from .mapping import SUPPORT_SPEC, EntitySpec, build_entities
 
@@ -83,6 +84,7 @@ class ZhacHub:
         self._availability_listeners: list[Callable[[], None]] = []
         self._action_listeners: list[Callable[[str, str, str], None]] = []
         self._auth_failed_listeners: list[Callable[[], None]] = []
+        self._unsupported_api_listeners: list[Callable[[str], None]] = []
         self.info: HubInfo | None = None
         self.devices: dict[str, ZhacDevice] = {}  # by ieee_hex
         self.connected = False
@@ -146,6 +148,13 @@ class ZhacHub:
         """Call cb() when a reconnect is refused for its token, also on the one more try. The hub then stays away."""
         return self._subscribe(self._auth_failed_listeners, cb)
 
+    def add_unsupported_api_listener(self, cb: Callable[[str], None]) -> Callable[[], None]:
+        """Call cb(version) when a reconnect finds an API major this integration does not support.
+
+        The hub then stays away.
+        """
+        return self._subscribe(self._unsupported_api_listeners, cb)
+
     async def async_set(self, ieee_hex: str, values: dict[str, Any]) -> bool:
         """Set attrs. True: the hub applied it. False: the hub queued the write; the state follows once it is done.
 
@@ -189,6 +198,8 @@ class ZhacHub:
     async def _reconnect(self, client: HubClient) -> bool:
         """Retry with back-off until the hub is back and read again (True), or it refuses the token twice (False).
 
+        False also when the hub comes back on an API major that is not supported: there is nothing to retry.
+
         A refused token is tried once more after AUTH_RETRY_S: a lockout of this address (others' failures from it)
         is over by then, a wrong token is not. Two tries that far apart never cause a lockout themselves.
         """
@@ -208,6 +219,12 @@ class ZhacHub:
                     continue
                 _LOGGER.error("the ZHAC hub at %s refused the token", client.host)
                 self._notify(self._auth_failed_listeners)
+                return False
+            except UnsupportedApi as err:  # an update of the hub: only an update of the integration helps
+                _LOGGER.error(
+                    "the ZHAC hub at %s now uses API %s: update the ZHAC integration", client.host, err.version
+                )
+                self._notify(self._unsupported_api_listeners, err.version)
                 return False
             except Exception as err:  # the supervisor must outlive whatever a reply can do
                 link = isinstance(err, HubError)  # anything else is a bug: keep its traceback

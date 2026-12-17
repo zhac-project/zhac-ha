@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.zhac import async_remove_config_entry_device
@@ -37,6 +38,10 @@ def reauth_flows(hass: HomeAssistant) -> list[Any]:
         for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
         if flow["context"]["source"] == SOURCE_REAUTH
     ]
+
+
+def issue(hass: HomeAssistant, entry: MockConfigEntry) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"unsupported_api_{entry.entry_id}")
 
 
 async def test_setup_registers_hub_device(
@@ -124,6 +129,70 @@ async def test_reauth_started_on_auth_failure(
     await until(lambda: reauth_flows(hass))
     assert len(reauth_flows(hass)) == 1
     assert not config_entry.runtime_data.connected
+
+
+async def test_setup_against_a_future_api_creates_the_issue_and_does_not_retry(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.api_version = "2.0"
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR  # not SETUP_RETRY: no retry storm
+    found = issue(hass, config_entry)
+    assert found is not None
+    assert found.translation_key == "unsupported_api"
+    assert found.translation_placeholders == {"name": "zhac-test", "version": "2.0"}
+    assert found.severity is ir.IssueSeverity.ERROR
+    assert not found.is_fixable
+    assert not reauth_flows(hass)
+    await until(lambda: fake_hub.client_count == 0)
+
+
+async def test_a_supported_api_on_a_later_setup_deletes_the_issue(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.api_version = "2.0"
+    await setup_entry(config_entry)
+    assert issue(hass, config_entry) is not None
+    fake_hub.api_version = "1.3"  # the integration was updated, or the hub went back
+    await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert issue(hass, config_entry) is None
+
+
+async def test_removing_an_entry_drops_its_unsupported_api_issue(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.api_version = "2.0"
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert issue(hass, config_entry) is not None
+    await hass.config_entries.async_remove(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert issue(hass, config_entry) is None
+
+
+async def test_setup_against_a_hub_before_the_contract(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    fake_hub.api_version = None
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert issue(hass, config_entry) is None
+
+
+async def test_hub_updated_to_a_future_api_shows_the_issue(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn, fast_reconnect: None
+) -> None:
+    await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert issue(hass, config_entry) is None
+    fake_hub.api_version = "2.0"
+    await fake_hub.drop_clients()
+    await until(lambda: config_entry.state is ConfigEntryState.SETUP_ERROR)  # the reload ran setup, which failed
+    found = issue(hass, config_entry)
+    assert found is not None
+    assert found.translation_placeholders == {"name": "zhac-test", "version": "2.0"}
 
 
 async def test_unload_stops_hub(

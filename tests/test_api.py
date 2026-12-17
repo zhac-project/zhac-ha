@@ -3,14 +3,15 @@
 """HubClient against the fake hub: sign-in, requests, replies, pushes, a dropped socket."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any
 
 import aiohttp
 import pytest
-from fake_hub import FakeHub, device_row
+from fake_hub import FakeHub, device_row, until
 
-from custom_components.zhac.api import AuthFailed, HubClient, HubCommandError, HubError
+from custom_components.zhac.api import AuthFailed, HubClient, HubCommandError, HubError, UnsupportedApi
 
 ConnectFn = Callable[..., Coroutine[Any, Any, HubClient]]
 
@@ -58,6 +59,51 @@ async def test_signin_off_empty_token_ok(fake_hub: FakeHub, connect: ConnectFn) 
     client = await connect("")
     assert client.connected
     await client.request("ping")
+
+
+async def test_connect_reads_the_api_version(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    client = await connect()
+    assert client.api_version == "1.0"
+
+
+async def test_hub_before_the_contract_connects_without_a_version(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.api_version = None  # a bare ok
+    client = await connect()
+    assert client.connected
+    assert client.api_version is None
+
+
+async def test_any_minor_of_major_1_connects(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.api_version = "1.9"
+    client = await connect()
+    assert client.connected
+    assert client.api_version == "1.9"
+
+
+async def test_future_major_raises_unsupported_api_and_closes(fake_hub: FakeHub, connect: ConnectFn) -> None:
+    fake_hub.api_version = "2.0"
+    with pytest.raises(UnsupportedApi) as raised:
+        await connect()
+    assert raised.value.version == "2.0"
+    assert str(raised.value) == "2.0"
+    assert isinstance(raised.value, HubError)
+    await until(lambda: fake_hub.client_count == 0)  # the socket was closed, not left signed in
+
+
+# The last: a major past the digit cap of the pattern, read as unreadable rather than overflowing int().
+@pytest.mark.parametrize("value", ["abc", "2", "1.0.0", 1.0, "v1.0", "1234567890.0"])
+async def test_unreadable_version_counts_as_before_the_contract_and_warns_once(
+    fake_hub: FakeHub, connect: ConnectFn, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    fake_hub.api_version = value
+    client = await connect()
+    assert client.api_version is None
+    await client.close()
+    await client.connect()  # the same client again: the warning is once per client
+    assert client.api_version is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert repr(value) in warnings[0].getMessage()
 
 
 async def test_connect_refused_raises_hub_error(session: aiohttp.ClientSession, unused_tcp_port: int) -> None:

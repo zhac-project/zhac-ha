@@ -8,16 +8,18 @@ from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
+    ConfigEntryError,
     ConfigEntryNotReady,
     HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .api import AuthFailed, HubClient, HubError
+from .api import AuthFailed, HubClient, HubError, UnsupportedApi
 from .const import CONF_TOKEN, DEFAULT_PORT, DOMAIN, PLATFORMS
 from .hub import ZhacHub
 
@@ -66,12 +68,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool
     session = async_get_clientsession(hass)
     host, port, token = entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data.get(CONF_TOKEN, "")
     hub = ZhacHub(lambda: HubClient(session, host, port, token), entry.unique_id)
+    issue_id = f"unsupported_api_{entry.entry_id}"  # one per hub
     try:
         await hub.async_start()
     except AuthFailed as err:
         raise ConfigEntryAuthFailed(f"the hub at {host} did not accept the token") from err
+    except UnsupportedApi as err:  # not a link problem: a retry finds the same version
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="unsupported_api",
+            translation_placeholders={"name": entry.title, "version": err.version},
+        )
+        raise ConfigEntryError(f"the hub at {host} uses API {err.version}: update the ZHAC integration") from err
     except HubError as err:
         raise ConfigEntryNotReady(f"cannot reach the hub at {host}: {err}") from err
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
     # No task may outlive the entry: not when it unloads (also after a setup that fails from here on), not at shutdown.
     entry.async_on_unload(hub.async_stop)
 
@@ -118,12 +133,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool
     _remove_stale_devices()  # also those removed while Home Assistant was away
     entry.async_on_unload(hub.add_device_listener(_device_changed))
     entry.async_on_unload(hub.add_auth_failed_listener(lambda: entry.async_start_reauth(hass)))
+    # The reload runs setup, which fails with the issue: one place creates it.
+    entry.async_on_unload(
+        hub.add_unsupported_api_listener(lambda _version: hass.config_entries.async_schedule_reload(entry.entry_id))
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> None:
+    """Deleting an entry that failed on a newer-major hub must not leave its repair card behind."""
+    ir.async_delete_issue(hass, DOMAIN, f"unsupported_api_{entry.entry_id}")
 
 
 async def async_remove_config_entry_device(hass: HomeAssistant, entry: ZhacConfigEntry, device: dr.DeviceEntry) -> bool:

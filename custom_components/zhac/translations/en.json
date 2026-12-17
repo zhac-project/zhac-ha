@@ -59,6 +59,12 @@
       "message": "The hub did not open the network: {errors}"
     }
   },
+  "issues": {
+    "unsupported_api": {
+      "title": "Update the ZHAC integration",
+      "description": "The ZHAC hub {name} uses API {version}, which this version of the integration does not support, so the hub is not set up. Update the ZHAC integration, then restart Home Assistant."
+    }
+  },
   "services": {
     "permit_join": {
       "name": "Permit join",

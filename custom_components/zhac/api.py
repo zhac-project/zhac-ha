@@ -5,7 +5,8 @@
 Frames (ws_bridge.cpp): `{"id": N, "cmd": "<verb>", "args": {...}}` out; `{"id": N, "ok": true, "data": ...}`,
 `{"id": N, "ok": true}` or `{"id": N, "ok": false, "err": "<text>"}` back; `{"event": "<name>", "data": ...}` pushed
 without an id. The first frame is `auth` with the token: a hub with sign-in off answers ok to any token, a hub with
-it on answers "auth failed" to a wrong one and "auth required" to any other first command.
+it on answers "auth failed" to a wrong one and "auth required" to any other first command. The ok carries the hub's
+`api_version` ("MAJOR.MINOR") in its `data`; a hub from before the API contract sends a bare ok, read as 1.0.
 
 Keeping the socket alive (pings) and reconnecting after a drop are the coordinator's job; this class reports the
 drop to its close listeners and fails the requests in flight.
@@ -15,16 +16,18 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import aiohttp
 
-from .const import DEFAULT_PORT, REQUEST_TIMEOUT_S, WS_PATH
+from .const import DEFAULT_PORT, REQUEST_TIMEOUT_S, SUPPORTED_API_MAJOR, WS_PATH
 
 _LOGGER = logging.getLogger(__name__)
 
 _AUTH_ERRORS = ("auth failed", "auth required")
+_API_VERSION = re.compile(r"([0-9]{1,6})\.[0-9]+")  # the major is capped so that int() never meets a huge number
 
 
 class HubError(Exception):
@@ -37,6 +40,15 @@ class AuthFailed(HubError):
 
 class HubCommandError(HubError):
     """The hub answered `ok: false`; str() is its `err` text."""
+
+
+# ponytail: the config flow reports this as cannot_connect (a HubError); a message of its own once a major 2 exists.
+class UnsupportedApi(HubError):
+    """The hub speaks an API major this integration does not know. `version`: its "MAJOR.MINOR"; also the str()."""
+
+    def __init__(self, version: str) -> None:
+        super().__init__(version)
+        self.version = version
 
 
 class HubClient:
@@ -52,6 +64,8 @@ class HubClient:
         self._push_listeners: list[Callable[[str, Any], None]] = []
         self._close_listeners: list[Callable[[], None]] = []
         self._signed_in = False  # connect() finished: until then a drop is connect()'s to raise, not a listener's
+        self._warned_version = False  # an API version it cannot read was logged: once per client
+        self.api_version: str | None = None  # the auth reply's data.api_version; None: from before the contract, as 1.0
 
     @property
     def connected(self) -> bool:
@@ -68,7 +82,7 @@ class HubClient:
         self._ws = ws
         self._reader = asyncio.create_task(self._read(ws), name=f"zhac reader {self._url}")
         try:
-            await self.request("auth", {"token": self._token})
+            version = self._read_api_version(await self.request("auth", {"token": self._token}))
         except HubCommandError as err:
             await self.close()
             if str(err) in _AUTH_ERRORS:
@@ -77,7 +91,26 @@ class HubClient:
         except BaseException:
             await self.close()
             raise
+        self.api_version = version
         self._signed_in = True
+
+    def _read_api_version(self, data: Any) -> str | None:
+        """The auth reply's `data.api_version`; None for a hub from before the contract. Raises UnsupportedApi."""
+        version = data.get("api_version") if isinstance(data, dict) else None
+        if version is None:
+            return None
+        if isinstance(version, str) and (match := _API_VERSION.fullmatch(version)):
+            if int(match[1]) > SUPPORTED_API_MAJOR:
+                raise UnsupportedApi(version)
+            return version
+        if not self._warned_version:
+            self._warned_version = True
+            _LOGGER.warning(
+                "the ZHAC hub at %s sent an API version it cannot read (%r): treating it as an older hub",
+                self.host,
+                version,
+            )
+        return None
 
     async def request(self, cmd: str, args: Mapping[str, Any] | None = None, timeout: float = REQUEST_TIMEOUT_S) -> Any:
         """Send a command and return its `data` (or, with none, the reply without `id` and `ok`)."""

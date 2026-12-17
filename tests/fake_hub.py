@@ -7,6 +7,8 @@ An aiohttp server at /ws that speaks the hub's frames: `{"id", "cmd", "args"}` i
 `cursor` is sent), device.get, device.attr.set and zigbee.permit_join, with the hub's error texts. `calls` records the
 commands that change something (device.attr.set, zigbee.permit_join), as (cmd, args). `silent_cmds` get no reply at
 all; `error_cmds` are refused; `hold_cmds` are answered only when the test calls `release_held`, in any order.
+A successful auth answers `{"data": {"api_version": <api_version>}}`; with `api_version` None, a bare ok, as a hub from
+before the API contract does.
 
 Not modelled: the 5 s sign-in deadline and the three-client limit.
 """
@@ -109,6 +111,8 @@ class FakeHub:
         self.devices: dict[str, dict[str, Any]] = {}  # ieee -> a device.get-shaped dict
         self.queued_ieee: set[str] = set()  # device.attr.set answers {"status": "queued"} for these
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # The auth reply's data.api_version; None: a bare ok, as a hub from before the contract answers.
+        self.api_version: Any = "1.0"
         self.pings = 0  # pings answered or not
         self.net_status_reads = 0  # net.status asked once signed in
         self.refused_sign_ins: list[float] = []  # time.monotonic() of each auth refused for its token
@@ -203,12 +207,12 @@ class FakeHub:
         if not self._clients[ws]:
             if cmd == "auth" and args.get("token") == self.token:
                 self._clients[ws] = True
-                return {}
+                return self._auth_ok()
             if cmd == "auth":
                 self.refused_sign_ins.append(time.monotonic())
             return {"err": "auth failed" if cmd == "auth" else "auth required"}
         if cmd == "auth":
-            return {}
+            return self._auth_ok()
         if cmd in self.error_cmds:
             return {"err": self.error_cmds[cmd]}
         if cmd == "ping":
@@ -233,6 +237,9 @@ class FakeHub:
             self.calls.append((cmd, args))
             return {}
         return {"err": "unknown cmd"}
+
+    def _auth_ok(self) -> dict[str, Any]:
+        return {} if self.api_version is None else {"data": {"api_version": self.api_version}}
 
     def _find(self, args: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         ieee = args.get("ieee")

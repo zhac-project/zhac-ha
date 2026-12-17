@@ -454,6 +454,23 @@ async def test_auth_failure_on_reconnect_is_tried_once_more_then_calls_listener(
     assert not hub.connected
 
 
+async def test_unsupported_api_on_reconnect_stops_and_calls_the_listener(
+    fake_hub: FakeHub, start_hub: StartFn, fast: None
+) -> None:
+    hub = await start_hub()
+    got: list[str] = []
+    hub.add_unsupported_api_listener(got.append)
+    avail = watch_availability(hub)
+
+    fake_hub.api_version = "3.1"  # the hub was updated while it was away
+    await fake_hub.drop_clients()
+    await until(lambda: got == ["3.1"])
+    await asyncio.sleep(0.3)  # several back-off periods: no further try
+    assert got == ["3.1"]
+    assert avail == [False]
+    assert not hub.connected
+
+
 async def test_a_token_refused_on_reconnect_works_once_the_lockout_is_over(
     fake_hub: FakeHub, start_hub: StartFn, fast: None
 ) -> None:

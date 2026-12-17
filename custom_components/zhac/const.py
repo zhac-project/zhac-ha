@@ -5,6 +5,7 @@
 DOMAIN = "zhac"
 DEFAULT_PORT = 80
 WS_PATH = "/ws"
+SUPPORTED_API_MAJOR = 1  # the hub API major this integration speaks (zhac-wired-core docs/API_CONTRACT.md)
 
 KEEPALIVE_S = 30
 REQUEST_TIMEOUT_S = 10
