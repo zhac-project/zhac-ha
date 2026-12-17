@@ -382,7 +382,8 @@ def test_climate_values_refuse_a_preset_or_fan_mode_the_spec_does_not_list():
         with pytest.raises(ValueError, match="fan mode"):
             climate_values(s, fan_mode=fan_mode)
     # a spec that does list "none" (hand-built: the mapping never does) sends it as the device's own word
-    listed = EntitySpec("climate", "climate", None, {"target": "t", "preset": "preset"}, extra={"presets": ("none", "eco")})
+    keys = {"target": "t", "preset": "preset"}
+    listed = EntitySpec("climate", "climate", None, keys, extra={"presets": ("none", "eco")})
     assert climate_values(listed, preset="none") == {"preset": "none"}
 
 
