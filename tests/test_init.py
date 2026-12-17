@@ -46,27 +46,43 @@ async def test_setup_registers_hub_device(
     device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id)
     assert device is not None
     assert device.manufacturer == "ZHAC"
-    assert device.model == "wired"  # the hub's sku
+    assert device.model == "ZHAC hub (esp32s31)"  # the hub's target
     assert device.sw_version == "v2026121601"
     assert device.name == "zhac-test"
     assert device.configuration_url == f"http://{fake_hub.host}:{fake_hub.port}/"
     assert config_entry.runtime_data.info.mac == HUB_MAC
 
 
-async def test_hub_device_model_falls_back_to_the_target_and_the_url_to_the_plain_host(
+async def test_hub_without_a_status_reply_sets_up_and_its_url_is_the_plain_host(
     hass: HomeAssistant,
     fake_hub: FakeHub,
     config_entry: MockConfigEntry,
     setup_entry: SetupFn,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del fake_hub.status_data["sku"]
+    fake_hub.error_cmds["status"] = "oom"
     monkeypatch.setattr("custom_components.zhac.DEFAULT_PORT", fake_hub.port)  # the port the hub serves on
     await setup_entry(config_entry)
+    assert config_entry.state is ConfigEntryState.LOADED
     device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id)
     assert device is not None
-    assert device.model == "esp32s31"
+    assert (device.model, device.sw_version) == ("ZHAC hub", None)  # target and firmware unknown
     assert device.configuration_url == f"http://{fake_hub.host}/"
+
+
+async def test_hub_device_firmware_follows_each_snapshot(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn, fast_reconnect: None
+) -> None:
+    await setup_entry(config_entry)
+    devices = dr.async_get(hass)
+    fake_hub.status_data["fw"] = "v2026121801"  # an update, and the hub restarts
+    await fake_hub.drop_clients()
+    await until(
+        lambda: (
+            devices.async_get_device_by_identifier((DOMAIN, HUB_MAC), config_entry.entry_id).sw_version  # type: ignore[union-attr]
+            == "v2026121801"
+        )
+    )
 
 
 async def test_setup_with_a_wrong_token_starts_reauth(

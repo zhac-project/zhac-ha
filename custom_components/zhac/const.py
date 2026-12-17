@@ -10,6 +10,9 @@ KEEPALIVE_S = 30
 REQUEST_TIMEOUT_S = 10
 RECONNECT_MIN_S = 1
 RECONNECT_MAX_S = 60
+# A token refused on reconnect is tried once more after this: the hub locks a peer out for 5 refusals in 60 s
+# (auth.cpp), which failures of others from Home Assistant's address can cause; a wrong token is refused again.
+AUTH_RETRY_S = 65
 
 EVENT_ACTION = "zhac_action"
 CONF_TOKEN = "token"

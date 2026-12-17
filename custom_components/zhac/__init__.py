@@ -81,17 +81,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> bool
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop))
     entry.runtime_data = hub
 
-    info = hub.info
-    assert info is not None  # async_start read it
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, info.mac)},
-        manufacturer="ZHAC",
-        model=info.sku or info.target,
-        name=entry.title,
-        sw_version=info.fw,
-        configuration_url=f"http://{host}/" if port == DEFAULT_PORT else f"http://{host}:{port}/",
-    )
+    @callback
+    def _register_hub() -> None:
+        """The hub's own device, after each snapshot (setup, and every reconnect): a firmware update shows."""
+        if not hub.connected:
+            return
+        info = hub.info
+        assert info is not None  # async_start read it
+        dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, info.mac)},
+            manufacturer="ZHAC",
+            model=f"ZHAC hub ({info.target})" if info.target else "ZHAC hub",
+            name=entry.title,
+            sw_version=info.fw,
+            configuration_url=f"http://{host}/" if port == DEFAULT_PORT else f"http://{host}:{port}/",
+        )
+
+    _register_hub()
+    entry.async_on_unload(hub.add_availability_listener(_register_hub))
 
     @callback
     def _remove_stale_devices() -> None:
@@ -118,9 +126,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZhacConfigEntry) -> boo
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: ZhacConfigEntry, device: dr.DeviceEntry
-) -> bool:
+async def async_remove_config_entry_device(hass: HomeAssistant, entry: ZhacConfigEntry, device: dr.DeviceEntry) -> bool:
     """The delete button of a device: for one the hub no longer has, never for the hub itself or one it has."""
     if entry.state is ConfigEntryState.LOADED:
         return device.identifiers.isdisjoint(_identifiers_on_the_hub(entry.runtime_data))

@@ -91,7 +91,8 @@ async def test_user_flow_invalid_auth(hass: HomeAssistant, fake_hub: FakeHub) ->
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
     result = await hass.config_entries.flow.async_configure(
-        flow_id, {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: " secret\n"}  # pasted
+        flow_id,
+        {CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: " secret\n"},  # pasted
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TOKEN] == "secret"

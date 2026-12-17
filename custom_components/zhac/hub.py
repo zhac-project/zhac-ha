@@ -6,7 +6,8 @@ One `ZhacHub` per config entry. `async_start` connects and takes a snapshot (`ne
 cursor, `device.get` per device); the pushes (`attr.changed`, `attr.bulk`, `device.added`, `device.removed`) then keep
 `devices` current. A supervisor task pings every KEEPALIVE_S and, when the hub drops the socket or stops answering,
 reconnects with back-off and takes a fresh snapshot, telling the listeners what changed. The same client object is
-reused: its listeners survive `connect()`. A wrong token is never retried (the hub locks the peer out after a few).
+reused: its listeners survive `connect()`. A refused token is tried once more, AUTH_RETRY_S later, never again (the
+hub locks a peer out after a few).
 
 Everything here runs on the event loop; listeners are plain callbacks, called synchronously.
 """
@@ -21,7 +22,7 @@ from typing import Any
 from homeassistant.helpers.device_registry import format_mac
 
 from .api import AuthFailed, HubClient, HubCommandError, HubError
-from .const import KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
+from .const import AUTH_RETRY_S, KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
 from .mapping import EntitySpec, build_entities
 
 _LOGGER = logging.getLogger(__name__)
@@ -138,11 +139,11 @@ class ZhacHub:
         return self._subscribe(self._action_listeners, cb)
 
     def add_auth_failed_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
-        """Call cb() when a reconnect is refused for its token. The hub then stays away: no retry."""
+        """Call cb() when a reconnect is refused for its token, also on the one more try. The hub then stays away."""
         return self._subscribe(self._auth_failed_listeners, cb)
 
     async def async_set(self, ieee_hex: str, values: dict[str, Any]) -> bool:
-        """Set attrs. True: the hub applied it. False: it queued it (a sleepy device), the state follows later.
+        """Set attrs. True: the hub applied it. False: the hub queued the write; the state follows once it is done.
 
         Raises HubCommandError when the hub refuses, HubError when it cannot be reached.
         """
@@ -182,8 +183,13 @@ class ZhacHub:
                 return
 
     async def _reconnect(self, client: HubClient) -> bool:
-        """Retry with back-off until the hub is back and read again (True), or it refuses the token (False)."""
+        """Retry with back-off until the hub is back and read again (True), or it refuses the token twice (False).
+
+        A refused token is tried once more after AUTH_RETRY_S: a lockout of this address (others' failures from it)
+        is over by then, a wrong token is not. Two tries that far apart never cause a lockout themselves.
+        """
         delay = RECONNECT_MIN_S
+        refused = False
         while True:
             await asyncio.sleep(delay)
             delay = min(delay * 2, RECONNECT_MAX_S)
@@ -192,13 +198,16 @@ class ZhacHub:
                 await client.connect()
                 await self._sync(client)
             except AuthFailed:
+                if not refused:
+                    refused, delay = True, AUTH_RETRY_S
+                    _LOGGER.warning("the ZHAC hub at %s refused the token, trying once more", client.host)
+                    continue
                 _LOGGER.error("the ZHAC hub at %s refused the token", client.host)
                 self._notify(self._auth_failed_listeners)
                 return False
-            except Exception as err:  # noqa: BLE001 - the supervisor must outlive whatever a reply can do
-                _LOGGER.log(
-                    logging.DEBUG if isinstance(err, HubError) else logging.WARNING, "reconnect failed: %r", err
-                )
+            except Exception as err:  # the supervisor must outlive whatever a reply can do
+                link = isinstance(err, HubError)  # anything else is a bug: keep its traceback
+                _LOGGER.log(logging.DEBUG if link else logging.WARNING, "reconnect failed: %r", err, exc_info=not link)
                 await client.close()
                 continue
             _LOGGER.info("the ZHAC hub at %s is back", client.host)
@@ -244,8 +253,12 @@ class ZhacHub:
     @staticmethod
     async def _read_hub(client: HubClient) -> tuple[HubInfo, dict[str, dict[str, Any]]]:
         try:
-            net = await client.request("net.status")
-            status = await client.request("status")
+            net = await client.request("net.status")  # the MAC: the hub's identity, no snapshot without it
+            try:
+                status = await client.request("status")
+            except HubCommandError as err:  # firmware, SKU and target are only shown: unknown is fine
+                _LOGGER.debug("status: %s", err)
+                status = {}
             info = HubInfo(
                 mac=format_mac(net["mac"]),
                 fw=status.get("fw"),

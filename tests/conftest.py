@@ -33,9 +33,10 @@ async def session(socket_enabled: None) -> AsyncIterator[aiohttp.ClientSession]:
 
 @pytest.fixture
 def fast_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Back-off in milliseconds."""
+    """Back-off, and the wait before a refused token is tried again, in milliseconds."""
     monkeypatch.setattr(hub_module, "RECONNECT_MIN_S", 0.01)
     monkeypatch.setattr(hub_module, "RECONNECT_MAX_S", 0.04)
+    monkeypatch.setattr(hub_module, "AUTH_RETRY_S", 0.05)
 
 
 @pytest.fixture

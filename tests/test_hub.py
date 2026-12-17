@@ -4,6 +4,7 @@
 
 import asyncio
 import itertools
+import logging
 from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any
 
@@ -45,11 +46,12 @@ async def start_hub(session: aiohttp.ClientSession, fake_hub: FakeHub) -> AsyncI
 
 @pytest.fixture
 def fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keepalive, ping timeout and back-off in milliseconds."""
+    """Keepalive, ping timeout, back-off and the wait before a refused token is tried again, in milliseconds."""
     monkeypatch.setattr(hub_module, "KEEPALIVE_S", 0.05)
     monkeypatch.setattr(hub_module, "REQUEST_TIMEOUT_S", 0.2)
     monkeypatch.setattr(hub_module, "RECONNECT_MIN_S", 0.01)
     monkeypatch.setattr(hub_module, "RECONNECT_MAX_S", 0.04)
+    monkeypatch.setattr(hub_module, "AUTH_RETRY_S", 0.1)
 
 
 async def until(condition: Callable[[], object]) -> None:
@@ -430,7 +432,9 @@ async def test_back_off_doubles_up_to_the_cap(
     assert max(gaps) < 0.3  # never the 0.16 s, 0.32 s, 0.64 s of a doubling without a cap
 
 
-async def test_auth_failure_on_reconnect_calls_listener(fake_hub: FakeHub, start_hub: StartFn, fast: None) -> None:
+async def test_auth_failure_on_reconnect_is_tried_once_more_then_calls_listener(
+    fake_hub: FakeHub, start_hub: StartFn, fast: None
+) -> None:
     fake_hub.devices[IEEE_A] = device_row(IEEE_A)
     hub = await start_hub()
     failed: list[bool] = []
@@ -439,11 +443,67 @@ async def test_auth_failure_on_reconnect_calls_listener(fake_hub: FakeHub, start
 
     fake_hub.token = "rotated"  # the sign-in token changed while the hub was away
     await fake_hub.drop_clients()
+    await until(lambda: fake_hub.refused_sign_ins)
+    assert failed == []  # a lockout of this address would refuse the right token too: wait it out first
     await until(lambda: failed)
-    await asyncio.sleep(0.2)  # several back-off periods: it must not try again (the hub locks out wrong tokens)
+    await asyncio.sleep(0.3)  # several back-off periods: it must not try again (the hub locks out wrong tokens)
     assert failed == [True]
+    first, second = fake_hub.refused_sign_ins  # two tries, AUTH_RETRY_S apart: never a lockout of their own
+    assert second - first >= 0.8 * hub_module.AUTH_RETRY_S
     assert avail == [False]
     assert not hub.connected
+
+
+async def test_a_token_refused_on_reconnect_works_once_the_lockout_is_over(
+    fake_hub: FakeHub, start_hub: StartFn, fast: None
+) -> None:
+    hub = await start_hub()
+    failed: list[bool] = []
+    hub.add_auth_failed_listener(lambda: failed.append(True))
+    avail = watch_availability(hub)
+
+    fake_hub.token = "locked-out"  # the hub refuses every token from this address for a while
+    await fake_hub.drop_clients()
+    await until(lambda: fake_hub.refused_sign_ins)
+    fake_hub.token = None  # the lockout is over
+    await until(lambda: avail == [False, True])
+    assert failed == []
+    assert len(fake_hub.refused_sign_ins) == 1
+
+
+async def test_a_refused_status_reply_leaves_fw_sku_and_target_unknown(fake_hub: FakeHub, start_hub: StartFn) -> None:
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A)
+    fake_hub.error_cmds["status"] = "oom"
+    hub = await start_hub()
+    assert hub.info is not None
+    assert (hub.info.mac, hub.info.fw, hub.info.sku, hub.info.target) == ("aa:bb:cc:dd:ee:ff", None, None, None)
+    assert list(hub.devices) == [HEX_A]
+    fake_hub.error_cmds["net.status"] = "oom"  # the MAC is the hub's identity: no snapshot without it
+    with pytest.raises(HubCommandError, match="oom"):
+        await start_hub()
+
+
+async def test_an_unexpected_reconnect_error_is_logged_with_its_traceback(
+    fake_hub: FakeHub, start_hub: StartFn, fast: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hub = await start_hub()
+    avail = watch_availability(hub)
+    read_hub = ZhacHub._read_hub
+    reads = 0
+
+    async def broken_once(client: HubClient) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise RuntimeError("a bug, not the link")
+        return await read_hub(client)
+
+    monkeypatch.setattr(ZhacHub, "_read_hub", staticmethod(broken_once))
+    await fake_hub.drop_clients()
+    await until(lambda: avail == [False, True])  # it outlives the bug
+    [record] = [r for r in caplog.records if r.getMessage().startswith("reconnect failed")]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is not None
 
 
 async def test_set_applied_returns_true(fake_hub: FakeHub, start_hub: StartFn) -> None:
