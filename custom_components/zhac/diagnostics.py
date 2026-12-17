@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Diagnostics: the hub and its devices as the integration sees them, without secrets or identities."""
+
+import re
+from collections.abc import Mapping
+from dataclasses import asdict
+from typing import Any
+
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
+from homeassistant.const import CONF_HOST
+from homeassistant.core import HomeAssistant
+
+from . import ZhacConfigEntry
+from .const import CONF_TOKEN
+
+TO_REDACT = {CONF_TOKEN, CONF_HOST, "mac", "ip", "ieee", "ieee_hex"}
+
+# An IEEE as the hub writes it ("0x00124B0001000001"), as hex only, or in colons, wherever it sits in a string
+# (a device nobody named is called by its IEEE).
+_IEEE = re.compile(r"(?<![0-9a-fA-F])(?:(?:0x)?[0-9a-fA-F]{16}|(?:[0-9a-fA-F]{2}[:-]){7}[0-9a-fA-F]{2})(?![0-9a-fA-F])")
+
+
+def _scrub(value: Any) -> Any:
+    """`value` as plain lists and dicts, with every IEEE in a string, at any depth, replaced."""
+    if isinstance(value, str):
+        return _IEEE.sub(REDACTED, value)
+    if isinstance(value, Mapping):
+        return {_scrub(key): _scrub(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_scrub(item) for item in value]
+    return value
+
+
+async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ZhacConfigEntry) -> dict[str, Any]:
+    hub = entry.runtime_data
+    diagnostics = {
+        "config_entry": {"data": dict(entry.data)},
+        "hub": {**(asdict(hub.info) if hub.info else {}), "connected": hub.connected},
+        "devices": [
+            {
+                "name": device.name,
+                "vendor": device.vendor,
+                "model": device.model,
+                "local": device.local,
+                "offline": device.offline,
+                "exposes": device.exposes,
+                "attrs": device.attrs,
+                "specs": [asdict(spec) for spec in device.specs],
+            }
+            for device in hub.devices.values()
+        ],
+    }
+    return async_redact_data(_scrub(diagnostics), TO_REDACT)

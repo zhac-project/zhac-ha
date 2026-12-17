@@ -1,0 +1,73 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect to a ZHAC hub",
+        "description": "Enter the hub's IP address. Use the IP address, not a name: a hub with sign-in turned off refuses connections that come under another name.",
+        "data": {
+          "host": "IP address",
+          "port": "Port",
+          "token": "Sign-in token"
+        },
+        "data_description": {
+          "host": "The IP address of the hub, for example 192.168.1.50.",
+          "port": "The port of the hub's web interface. 80 unless you changed it.",
+          "token": "Leave empty when sign-in is turned off on the hub."
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Add the ZHAC hub {name}?",
+        "description": "Home Assistant found the ZHAC hub {name} on your network.",
+        "data": {
+          "token": "Sign-in token"
+        },
+        "data_description": {
+          "token": "The hub has sign-in turned on: enter its token."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to the ZHAC hub again",
+        "description": "The ZHAC hub {name} did not accept the token. Enter the current token.",
+        "data": {
+          "token": "Sign-in token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the hub. Check the address and the port, and use the hub's IP address.",
+      "invalid_auth": "The hub did not accept the token."
+    },
+    "abort": {
+      "already_configured": "This hub is already set up. Its address was updated.",
+      "cannot_connect": "Cannot connect to the hub. Check the address and the port, and use the hub's IP address.",
+      "not_zhac_device": "This device is not a ZHAC hub.",
+      "reauth_successful": "The token was updated.",
+      "wrong_hub": "The address now belongs to another hub."
+    }
+  },
+  "exceptions": {
+    "no_hub": {
+      "message": "No loaded ZHAC hub matches."
+    },
+    "permit_join_failed": {
+      "message": "The hub did not open the network: {errors}"
+    }
+  },
+  "services": {
+    "permit_join": {
+      "name": "Permit join",
+      "description": "Opens the Zigbee network so that new devices can join.",
+      "fields": {
+        "duration": {
+          "name": "Duration",
+          "description": "How long the network stays open, in seconds. 0 closes it."
+        },
+        "config_entry_id": {
+          "name": "Hub",
+          "description": "The hub to open the network of. Every hub when empty."
+        }
+      }
+    }
+  }
+}

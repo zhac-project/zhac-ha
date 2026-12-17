@@ -1,0 +1,16 @@
+permit_join:
+  fields:
+    duration:
+      required: false
+      default: 254
+      selector:
+        number:
+          min: 0
+          max: 254
+          unit_of_measurement: s
+          mode: box
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: zhac

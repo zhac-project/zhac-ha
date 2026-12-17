@@ -14,10 +14,19 @@ Not modelled: the 5 s sign-in deadline and the three-client limit.
 import asyncio
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from aiohttp import WSMsgType, web
+
+HUB_MAC = "aa:bb:cc:dd:ee:ff"
+
+
+async def until(condition: Callable[[], object]) -> None:
+    """Wait (at most 2 s) until condition() is true."""
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(0.005)
 
 
 def device_row(
@@ -114,7 +123,7 @@ class FakeHub:
             "ip": self.host,
             "netmask": "255.255.255.0",
             "gateway": "192.168.1.1",
-            "mac": "aa:bb:cc:dd:ee:ff",
+            "mac": HUB_MAC,
             "speed_mbps": 100,
             "duplex": "full",
             "hostname": "zhac-test",
