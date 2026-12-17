@@ -235,6 +235,24 @@ async def test_text_set_value(
     await until(lambda: get_state(hass, text).state == "garage")
 
 
+async def test_text_sends_exact_string(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    await start(
+        fake_hub, config_entry, setup_entry, [{"name": "label", "type": "text", "access": 7}], {"label": "kitchen"}
+    )
+    text = entity_id(hass, "text", HEX_A, "label")
+
+    # A text is a text: no number or bool is made of it (that is for a select option, as over MQTT).
+    for value in ("0001", "true"):
+        await hass.services.async_call("text", "set_value", {"entity_id": text, "value": value}, blocking=True)
+    assert fake_hub.calls == [
+        ("device.attr.set", {"ieee": IEEE_A, "values": {"label": "0001"}}),
+        ("device.attr.set", {"ieee": IEEE_A, "values": {"label": "true"}}),
+    ]
+    assert all(isinstance(call[1]["values"]["label"], str) for call in fake_hub.calls)
+
+
 async def test_event_entity_fires_on_action_push(
     hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
 ) -> None:

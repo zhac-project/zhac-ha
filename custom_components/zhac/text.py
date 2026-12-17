@@ -8,7 +8,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import ZhacConfigEntry
 from .entity import ZhacEntity, async_setup_platform_entities
-from .values import native_value, set_values
+from .values import native_value
 
 
 async def async_setup_entry(
@@ -25,4 +25,5 @@ class ZhacText(ZhacEntity, TextEntity):
         return value if value is None or len(value) <= self.max else None
 
     async def async_set_value(self, value: str) -> None:
-        await self.async_command(set_values(self.spec, "value", value))
+        # The exact string, unlike a select option: "0001" and "true" are texts here, not a number and a bool.
+        await self.async_command({self.spec.keys["value"]: value})
