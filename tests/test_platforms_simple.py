@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fake_hub import FakeHub, device_row, until
 from homeassistant.core import HomeAssistant, State
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
@@ -251,6 +251,26 @@ async def test_text_sends_exact_string(
         ("device.attr.set", {"ieee": IEEE_A, "values": {"label": "true"}}),
     ]
     assert all(isinstance(call[1]["values"]["label"], str) for call in fake_hub.calls)
+
+
+async def test_text_refuses_control_characters(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    await start(
+        fake_hub, config_entry, setup_entry, [{"name": "label", "type": "text", "access": 7}], {"label": "kitchen"}
+    )
+    text = entity_id(hass, "text", HEX_A, "label")
+
+    # A raw control byte would be stored by the hub and written unescaped into its JSON, which no frame survives.
+    for value in ("a\x1bb", "a\x01", "\x00", "a\x1d"):
+        with pytest.raises(ServiceValidationError, match="control characters"):
+            await hass.services.async_call("text", "set_value", {"entity_id": text, "value": value}, blocking=True)
+    assert fake_hub.calls == []  # none of them reached the hub
+
+    # Tab, newline and carriage return are fine, and the string goes as entered.
+    for value in ("line1\nline2", "a\tb", "a\r\nb"):
+        await hass.services.async_call("text", "set_value", {"entity_id": text, "value": value}, blocking=True)
+    assert [call[1]["values"]["label"] for call in fake_hub.calls] == ["line1\nline2", "a\tb", "a\r\nb"]
 
 
 async def test_event_entity_fires_on_action_push(
