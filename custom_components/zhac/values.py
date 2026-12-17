@@ -115,15 +115,20 @@ def _pair_text(pair: tuple[float, float]) -> str:
 
 
 def _percent(value: Any, lo: float, hi: float) -> int | None:
-    """A hub value in the range `lo` (0 %) .. `hi` (100 %) as Home Assistant's 0-100."""
+    """A hub value in the range `lo` (0 %) .. `hi` (100 %) as Home Assistant's 0-100, rounded down.
+
+    The arithmetic of HA's MQTT cover (ranged_value_to_percentage on (lo + 1, hi)): it floors, so a stepped slider
+    can read one below what was set in a wide range; the same here, so a device looks alike through either path.
+    """
     n = _number(value)
     if n is None or hi == lo:
         return None
-    return min(max(round(100 * (n - lo) / (hi - lo)), 0), 100)
+    return min(max(int((n - lo) * 100 // (hi - lo)), 0), 100)
 
 
 def _ranged(percent: float, lo: float, hi: float) -> int:
-    return round(lo + min(max(percent, 0), 100) / 100 * (hi - lo))
+    """Home Assistant's 0-100 as a hub value in `lo` .. `hi`: HA's own order of operations, which decides the .5s."""
+    return round(min(max(percent, 0), 100) * (hi - lo) / 100 + lo)
 
 
 # --- simple platforms ----------------------------------------------------------------------------------------
@@ -315,8 +320,12 @@ def climate_values(
         if "mode" in spec.keys:  # a heater with no mode switch is always heating: nothing to send
             values[spec.keys["mode"]] = hvac_mode
     if preset is not None:
+        if preset not in spec.extra.get("presets", ()):  # "none" included: only a device that lists it has it
+            raise ValueError(f"climate {spec.key!r} has no preset {preset!r}")
         values[_key(spec, "preset")] = _command_value(preset)
     if fan_mode is not None:
+        if fan_mode not in spec.extra.get("fan_modes", ()):
+            raise ValueError(f"climate {spec.key!r} has no fan mode {fan_mode!r}")
         values[_key(spec, "fan")] = _command_value(fan_mode)
     return values
 
@@ -333,16 +342,22 @@ class CoverState:
     is_closing: bool | None
 
 
-def cover_state(spec: EntitySpec, attrs: Mapping[str, Any]) -> CoverState:
-    """A cover from the hub's attributes. Closed: the position when there is one, else the state word."""
+def cover_state(spec: EntitySpec, attrs: Mapping[str, Any], was_closed: bool | None = None) -> CoverState:
+    """A cover from the hub's attributes.
+
+    Closed, as HA's MQTT cover with both topics has it: the state word (OPEN / CLOSE) decides, a stop by the position
+    (closed at 0), and a word that says nothing leaves it to the position. A stop with no position says nothing of
+    where the cover is: `was_closed`, what it showed before, stays (None when it showed nothing).
+    """
     ex = spec.extra
     position = _percent(_attr(spec, attrs, "position"), ex.get("position_closed", 0), ex.get("position_open", 100))
     tilt = _percent(_attr(spec, attrs, "tilt"), ex.get("tilt_min", 0), ex.get("tilt_max", 100))
     word = (_text(_attr(spec, attrs, "state")) or "").casefold()
-    if position is not None:
-        closed: bool | None = position == 0
-    else:
-        closed = {"close": True, "closed": True, "open": False}.get(word)
+    closed = {"close": True, "closed": True, "open": False}.get(word)
+    if closed is None and position is not None:
+        closed = position == 0
+    elif closed is None and word in ("stop", "stopped"):
+        closed = was_closed
     # Home Assistant's default state_opening / state_closing words; the config sets no others.
     opening, closing = (word == "opening", word == "closing") if word else (None, None)
     return CoverState(position, tilt, closed, opening, closing)
@@ -381,7 +396,8 @@ def lock_state(spec: EntitySpec, attrs: Mapping[str, Any]) -> bool | None:
 
 def lock_values(spec: EntitySpec, lock: bool) -> dict[str, Any]:
     """1 / 0 on the binary `lock_state`; "LOCK" / "UNLOCK" on the `command` key (`state`) of the worded shape."""
-    return {spec.keys.get("command", _key(spec, "state")): spec.extra["lock" if lock else "unlock"]}
+    key = spec.keys.get("command") or _key(spec, "state")
+    return {key: spec.extra.get("lock" if lock else "unlock", 1 if lock else 0)}
 
 
 def fan_state(spec: EntitySpec, attrs: Mapping[str, Any]) -> tuple[bool | None, str | None]:

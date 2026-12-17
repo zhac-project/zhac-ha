@@ -23,6 +23,7 @@ Skipped, none of them a value conversion:
 """
 
 import pytest
+from homeassistant.util.percentage import percentage_to_ranged_value, ranged_value_to_percentage
 
 from custom_components.zhac.mapping import EntitySpec, build_entities
 from custom_components.zhac.values import (
@@ -371,6 +372,20 @@ def test_climate_values_setpoint_and_mode():
         climate_values(s, hvac_mode="emergency_heating")  # not a Home Assistant mode, so not one of its modes
 
 
+def test_climate_values_refuse_a_preset_or_fan_mode_the_spec_does_not_list():
+    s = spec(TRV)
+    assert s.extra["presets"] == ("manual", "schedule") and s.extra["fan_modes"] == ("low", "high", "auto")
+    for preset in ("eco", "none", "Manual", ""):  # "none" is Home Assistant's, the mapping drops the device's
+        with pytest.raises(ValueError, match="preset"):
+            climate_values(s, preset=preset)
+    for fan_mode in ("turbo", "AUTO", ""):
+        with pytest.raises(ValueError, match="fan mode"):
+            climate_values(s, fan_mode=fan_mode)
+    # a spec that does list "none" (hand-built: the mapping never does) sends it as the device's own word
+    listed = EntitySpec("climate", "climate", None, {"target": "t", "preset": "preset"}, extra={"presets": ("none", "eco")})
+    assert climate_values(listed, preset="none") == {"preset": "none"}
+
+
 def test_climate_heater_without_mode_switch():
     s = spec(HEATER)
     assert s.unit == "°F" and s.extra["hvac_modes"] == ("heat",)
@@ -470,6 +485,46 @@ def test_cover_state_from_position_and_words():
     assert cover_state(wide, {"position": 127}).position == 50
 
 
+def test_cover_state_word_decides_before_the_position():
+    # HA's MQTT cover with both a state and a position topic: the state words decide, the position only without one
+    # (and for "stopped", where the cover is closed at position 0 and open anywhere else).
+    s = spec(COVER)
+    assert cover_state(s, {"state": "OPEN", "position": 0}).is_closed is False  # opening: the word says so at once
+    assert cover_state(s, {"state": "CLOSE", "position": 40}).is_closed is True  # closing
+    assert cover_state(s, {"state": "STOP", "position": 0}).is_closed is True
+    assert cover_state(s, {"state": "STOP", "position": 40}).is_closed is False
+    assert cover_state(s, {"state": "weird", "position": 0}).is_closed is True  # a word that says nothing: the position
+    assert cover_state(s, {"state": "weird", "position": 40}).is_closed is False
+    assert cover_state(s, {"state": "weird"}).is_closed is None
+
+
+def test_cover_state_stop_keeps_what_was_shown():
+    s = spec([{"name": "state", "type": "enum", "access": 3, "values": ["OPEN", "CLOSE", "STOP"]}])
+    assert cover_state(s, {"state": "STOP"}).is_closed is None  # nothing known before
+    assert cover_state(s, {"state": "STOP"}, was_closed=True).is_closed is True  # as HA's MQTT cover: not moved on
+    assert cover_state(s, {"state": "STOP"}, was_closed=False).is_closed is False
+    assert cover_state(s, {"state": "OPEN"}, was_closed=True).is_closed is False  # a word that says something wins
+    assert cover_state(s, {}, was_closed=True).is_closed is None  # only a stop keeps it
+
+
+@pytest.mark.parametrize(("lo", "hi"), [(0, 100), (0, 254), (1, 254), (0, 90), (100, 0), (255, 0), (10, 90), (5, 250)])
+def test_cover_ranges_convert_as_ha_mqtt_covers_do(lo, hi):
+    # HA's MQTT cover reads (position_closed + 1, position_open) as 1-100 with ranged_value_to_percentage (it rounds
+    # down) and writes with round(percentage_to_ranged_value(...)); the same range here, whatever the ends.
+    spec_ = EntitySpec(
+        "cover", "cover", None, {"position": "position", "tilt": "tilt"},
+        extra={"position_closed": lo, "position_open": hi, "tilt_min": lo, "tilt_max": hi},
+    )  # fmt: skip
+    for percent in range(101):
+        want = round(percentage_to_ranged_value((lo + 1, hi), percent))
+        assert cover_values(spec_, position=percent) == {"position": want}, percent
+        assert cover_values(spec_, tilt=percent)["tilt"] == want, percent
+    for raw in range(min(lo, hi) - 2, max(lo, hi) + 3):
+        want = min(100, max(0, ranged_value_to_percentage((lo + 1, hi), float(raw))))
+        state = cover_state(spec_, {"position": raw, "tilt": raw})
+        assert (state.position, state.tilt) == (want, want), raw
+
+
 # --- lock ----------------------------------------------------------------------------------------------------
 
 
@@ -482,6 +537,18 @@ def test_lock_values_both_shapes():
     assert worded.keys == {"state": "lock_state", "command": "state"}
     assert lock_values(worded, True) == {"state": "LOCK"}  # the command key, not the one it reports on
     assert lock_values(worded, False) == {"state": "UNLOCK"}
+
+
+def test_lock_values_hand_built_specs_need_no_words():
+    bare = EntitySpec("lock", "lock", None, {"state": "lock_state"})  # no extra at all: the binary shape's 1 / 0
+    assert lock_values(bare, True) == {"lock_state": 1}
+    assert lock_values(bare, False) == {"lock_state": 0}
+    blank = EntitySpec("lock", "lock", None, {"state": "lock_state", "command": ""})
+    assert lock_values(blank, True) == {"lock_state": 1}  # an empty command key is none
+    only_command = EntitySpec("lock", "lock", None, {"command": "state"}, extra={"lock": "LOCK", "unlock": "UNLOCK"})
+    assert lock_values(only_command, False) == {"state": "UNLOCK"}  # no state role needed to write
+    with pytest.raises(ValueError, match="state"):
+        lock_values(EntitySpec("lock", "lock", None, {}), True)  # nowhere to write: a ValueError, not a KeyError
 
 
 def test_lock_state_both_shapes():
