@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 import voluptuous as vol
-from fake_hub import HUB_MAC, FakeHub, device_row, until
+from fake_hub import ALARM_IEEE, HUB_MAC, OTHER_MAC, FakeHub, device_row, until
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -27,6 +27,7 @@ IEEE_A = "0x00124B0001000001"
 IEEE_B = "0x00124B0001000002"
 HEX_A = "00124b0001000001"
 HEX_B = "00124b0001000002"
+ALARM_HEX = "025a484143414c00"
 
 
 def reauth_flows(hass: HomeAssistant) -> list[Any]:
@@ -237,32 +238,73 @@ async def test_permit_join_service_targets_every_entry_or_the_one_given(
     fake_hub: FakeHub,
     config_entry: MockConfigEntry,
     setup_entry: SetupFn,
-    unused_tcp_port_factory: Any,
+    other_hub: tuple[FakeHub, MockConfigEntry],
 ) -> None:
-    other_hub = FakeHub(unused_tcp_port_factory())
-    other_hub.net_status_data["mac"] = "11:22:33:44:55:66"
-    await other_hub.start()
-    other_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="other",
-        unique_id="11:22:33:44:55:66",
-        data={CONF_HOST: other_hub.host, CONF_PORT: other_hub.port, CONF_TOKEN: ""},
+    other, other_entry = other_hub
+    await setup_entry(config_entry)
+    await setup_entry(other_entry)
+    await hass.services.async_call(DOMAIN, "permit_join", {"duration": 10}, blocking=True)
+    assert fake_hub.calls == [("zigbee.permit_join", {"duration": 10})]
+    assert other.calls == [("zigbee.permit_join", {"duration": 10})]
+    await hass.services.async_call(
+        DOMAIN, "permit_join", {"duration": 20, "config_entry_id": other_entry.entry_id}, blocking=True
     )
-    try:
-        await setup_entry(config_entry)
-        await setup_entry(other_entry)
-        await hass.services.async_call(DOMAIN, "permit_join", {"duration": 10}, blocking=True)
-        assert fake_hub.calls == [("zigbee.permit_join", {"duration": 10})]
-        assert other_hub.calls == [("zigbee.permit_join", {"duration": 10})]
-        await hass.services.async_call(
-            DOMAIN, "permit_join", {"duration": 20, "config_entry_id": other_entry.entry_id}, blocking=True
-        )
-        assert len(fake_hub.calls) == 1
-        assert other_hub.calls[-1] == ("zigbee.permit_join", {"duration": 20})
-        assert len(other_hub.calls) == 2
-    finally:
-        await hass.config_entries.async_unload(other_entry.entry_id)
-        await other_hub.stop()
+    assert len(fake_hub.calls) == 1
+    assert other.calls[-1] == ("zigbee.permit_join", {"duration": 20})
+    assert len(other.calls) == 2
+
+
+async def test_two_hubs_each_get_their_own_alarm_and_a_zigbee_device_keeps_its_ids(
+    hass: HomeAssistant,
+    fake_hub: FakeHub,
+    config_entry: MockConfigEntry,
+    setup_entry: SetupFn,
+    other_hub: tuple[FakeHub, MockConfigEntry],
+) -> None:
+    other, other_entry = other_hub
+    for hub in (fake_hub, other):  # the hub's own Alarm: the same IEEE on every hub
+        hub.devices[ALARM_IEEE] = device_row(ALARM_IEEE, "Alarm", vendor="ZHAC", model="Alarm", local=True)
+    fake_hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp")
+    await setup_entry(config_entry)
+    await setup_entry(other_entry)
+
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    for entry, mac in ((config_entry, HUB_MAC), (other_entry, OTHER_MAC)):
+        alarm = devices.async_get_device_by_identifier((DOMAIN, f"{mac}_{ALARM_HEX}"), entry.entry_id)
+        assert alarm is not None
+        assert alarm.connections == set()  # no Zigbee device
+        entity_id = entities.async_get_entity_id("switch", DOMAIN, f"{mac}_{ALARM_HEX}_state")
+        assert entity_id is not None
+        assert entities.async_get(entity_id).device_id == alarm.id  # type: ignore[union-attr]
+        assert hass.states.get(entity_id).state == "on"  # type: ignore[union-attr]
+    # A Zigbee device keeps its IEEE as its id: moved to another hub, it stays the same device.
+    lamp = devices.async_get_device_by_identifier((DOMAIN, HEX_A), config_entry.entry_id)
+    assert lamp is not None and lamp.connections == {("zigbee", "00:12:4b:00:01:00:00:01")}
+    assert entities.async_get_entity_id("switch", DOMAIN, f"{HEX_A}_state") is not None
+
+
+async def test_a_zigbee_device_on_two_hubs_keeps_its_entity_when_the_other_hub_drops_it(
+    hass: HomeAssistant,
+    fake_hub: FakeHub,
+    config_entry: MockConfigEntry,
+    setup_entry: SetupFn,
+    other_hub: tuple[FakeHub, MockConfigEntry],
+) -> None:
+    other, other_entry = other_hub
+    for hub in (fake_hub, other):  # a device that moved, while the hub it left still lists it
+        hub.devices[IEEE_A] = device_row(IEEE_A, "Lamp")
+    await setup_entry(config_entry)
+    await setup_entry(other_entry)  # the same unique id: Home Assistant keeps the first hub's entity
+    entities = er.async_get(hass)
+    entity_id = entities.async_get_entity_id("switch", DOMAIN, f"{HEX_A}_state")
+    assert entity_id is not None
+    assert entities.async_get(entity_id).config_entry_id == config_entry.entry_id  # type: ignore[union-attr]
+
+    await other.push("device.removed", {"ieee": IEEE_A})
+    await until(lambda: HEX_A not in other_entry.runtime_data.devices)
+    await hass.async_block_till_done()
+    assert entities.async_get(entity_id) is not None  # not the other hub's to remove
+    assert hass.states.get(entity_id).state == "on"  # type: ignore[union-attr]
 
 
 async def test_permit_join_service_with_no_entry_to_serve_raises(

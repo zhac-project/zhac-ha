@@ -30,13 +30,13 @@ TRIGGER_SCHEMA = DEVICE_TRIGGER_BASE_SCHEMA.extend(
 
 
 def _hub_device(hass: HomeAssistant, device_id: str) -> ZhacDevice | None:
-    """The hub's device behind a device registry entry, while its hub is loaded."""
+    """The hub's device behind a device registry entry, while the hub of the entry that owns it is loaded."""
     if (device := dr.async_get(hass).async_get(device_id)) is None:
         return None
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
-        for domain, ieee_hex in device.identifiers:
-            if domain == DOMAIN and (found := entry.runtime_data.devices.get(ieee_hex)) is not None:
-                return found
+        if entry.entry_id == device.config_entry_id:
+            hub = entry.runtime_data
+            return next((d for d in hub.devices.values() if (DOMAIN, hub.identity(d)) in device.identifiers), None)
     return None
 
 

@@ -24,8 +24,9 @@ from .mapping import EntitySpec
 _LOGGER = logging.getLogger(__name__)
 
 
-def unique_id(ieee_hex: str, key: str) -> str:
-    return f"{ieee_hex}_{key}"
+def unique_id(identity: str, key: str) -> str:
+    """`identity`: the device's, ZhacHub.identity."""
+    return f"{identity}_{key}"
 
 
 def _colon_ieee(ieee_hex: str) -> str:
@@ -48,7 +49,7 @@ class ZhacEntity(Entity):
         self.hub = hub
         self.device = device  # the hub updates this object in place
         self.spec = spec  # replaced by the platform setup when the hub reads the device again
-        self._attr_unique_id = unique_id(device.ieee_hex, spec.key)
+        self._attr_unique_id = unique_id(hub.identity(device), spec.key)
         self._attr_name = spec.name  # None: the device's main entity, named like the device
         self._attr_entity_category = EntityCategory(spec.entity_category) if spec.entity_category else None
 
@@ -58,8 +59,9 @@ class ZhacEntity(Entity):
         assert entry is not None
         assert self.hub.info is not None
         return DeviceInfo(
-            identifiers={(DOMAIN, self.device.ieee_hex)},
-            connections={(CONNECTION_ZIGBEE, _colon_ieee(self.device.ieee_hex))},
+            identifiers={(DOMAIN, self.hub.identity(self.device))},
+            # The hub's own devices are no Zigbee devices.
+            connections=set() if self.device.local else {(CONNECTION_ZIGBEE, _colon_ieee(self.device.ieee_hex))},
             name=self.device.name,
             manufacturer=self.device.vendor,
             model=self.device.model,
@@ -120,14 +122,16 @@ def async_setup_platform_entities(
         for spec in device.specs if device else ():
             if spec.platform != platform:
                 continue
-            if (uid := unique_id(ieee_hex, spec.key)) in wanted:
+            if (uid := unique_id(hub.identity(device), spec.key)) in wanted:
                 _LOGGER.warning("%s: a second %s entity has the unique id %s, skipped", entry.title, platform, uid)
                 continue
             wanted[uid] = spec
         mine = live.setdefault(ieee_hex, {})
         for uid in [uid for uid in mine if uid not in wanted]:
             del mine[uid]
-            if entity_id := registry.async_get_entity_id(platform, DOMAIN, uid):
+            entity_id = registry.async_get_entity_id(platform, DOMAIN, uid)
+            # Only this entry's: a Zigbee device that moved keeps its unique ids, its entities may be another hub's.
+            if entity_id and (found := registry.async_get(entity_id)) and found.config_entry_id == entry.entry_id:
                 registry.async_remove(entity_id)  # the entity removes itself when its registry entry goes
         new: list[ZhacEntity] = []
         for uid, spec in wanted.items():

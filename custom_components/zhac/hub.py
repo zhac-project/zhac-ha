@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from homeassistant.helpers.device_registry import format_mac
+
 from .api import AuthFailed, HubClient, HubCommandError, HubError
 from .const import KEEPALIVE_S, RECONNECT_MAX_S, RECONNECT_MIN_S, REQUEST_TIMEOUT_S
 from .mapping import EntitySpec, build_entities
@@ -41,7 +43,7 @@ class ZhacDevice:
 
 @dataclass(frozen=True)
 class HubInfo:
-    mac: str
+    mac: str  # format_mac'd: the config entry's unique id
     fw: str | None
     sku: str | None
     target: str | None
@@ -109,6 +111,15 @@ class ZhacHub:
         if self._client:
             await self._client.close()
         self.connected = False
+
+    def identity(self, device: ZhacDevice) -> str:
+        """A device's id in Home Assistant: its device identifier, and its entities' unique ids start with it.
+
+        A Zigbee device's is its IEEE, so one moved to another hub stays the same device. The hub's own devices (Alarm,
+        Hub Sound, Hub I/O) have the same IEEE on every hub: theirs is scoped by the hub's MAC.
+        """
+        assert self.info is not None  # async_start read it
+        return f"{self.info.mac}_{device.ieee_hex}" if device.local else device.ieee_hex
 
     def add_device_listener(self, cb: Callable[[str, str], None]) -> Callable[[], None]:
         """Call cb("added" | "removed" | "updated", ieee_hex) when a device appears, goes, or is read again."""
@@ -236,7 +247,7 @@ class ZhacHub:
             net = await client.request("net.status")
             status = await client.request("status")
             info = HubInfo(
-                mac=net["mac"],
+                mac=format_mac(net["mac"]),
                 fw=status.get("fw"),
                 sku=status.get("sku"),
                 target=status.get("target"),

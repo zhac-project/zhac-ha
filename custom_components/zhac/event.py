@@ -24,14 +24,14 @@ async def async_setup_entry(
 
     @callback
     def fire(ieee_hex: str, key: str, action: str) -> None:
-        device = hub.devices.get(ieee_hex)
+        device = hub.devices[ieee_hex]  # the hub tells of the presses of a device it has
         hass.bus.async_fire(
             EVENT_ACTION,
             {
                 "device_id": async_get_device_id_by_identifier(
-                    hass, (DOMAIN, ieee_hex), config_entry_id=entry.entry_id
+                    hass, (DOMAIN, hub.identity(device)), config_entry_id=entry.entry_id
                 ),
-                "ieee": device.ieee if device else ieee_hex,
+                "ieee": device.ieee,
                 "key": key,
                 "action": action,
             },

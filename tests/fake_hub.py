@@ -20,6 +20,10 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 HUB_MAC = "aa:bb:cc:dd:ee:ff"
+OTHER_MAC = "11:22:33:44:55:66"  # a second hub's
+# The hub's own devices have fixed IEEEs, the same on every hub (zhac-wired-core alarm.h, user_io.h).
+ALARM_IEEE = "0x025A484143414C00"
+HUB_IO_IEEE = "0x025A484143494F00"
 
 
 async def until(condition: Callable[[], object]) -> None:

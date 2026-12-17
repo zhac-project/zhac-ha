@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 
 import aiohttp
 import pytest
-from fake_hub import HUB_MAC, FakeHub
+from fake_hub import HUB_MAC, OTHER_MAC, FakeHub
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
@@ -47,6 +47,26 @@ def config_entry(fake_hub: FakeHub) -> MockConfigEntry:
         unique_id=HUB_MAC,
         data={CONF_HOST: fake_hub.host, CONF_PORT: fake_hub.port, CONF_TOKEN: ""},
     )
+
+
+@pytest.fixture
+async def other_hub(
+    hass: HomeAssistant, socket_enabled: None, unused_tcp_port_factory: Callable[[], int]
+) -> AsyncIterator[tuple[FakeHub, MockConfigEntry]]:
+    """A second running FakeHub (MAC OTHER_MAC, sign-in off) and an entry for it, not added yet; unloaded at the end."""
+    hub = FakeHub(unused_tcp_port_factory())
+    hub.net_status_data["mac"] = OTHER_MAC
+    await hub.start()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="other",
+        unique_id=OTHER_MAC,
+        data={CONF_HOST: hub.host, CONF_PORT: hub.port, CONF_TOKEN: ""},
+    )
+    yield hub, entry
+    if entry.state is ConfigEntryState.LOADED:
+        await hass.config_entries.async_unload(entry.entry_id)
+    await hub.stop()
 
 
 @pytest.fixture

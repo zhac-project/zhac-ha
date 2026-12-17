@@ -131,4 +131,4 @@ async def async_remove_config_entry_device(
 def _identifiers_on_the_hub(hub: ZhacHub) -> set[tuple[str, str]]:
     """The device registry identifiers of the hub itself and of every device it has now."""
     assert hub.info is not None  # async_start read it
-    return {(DOMAIN, hub.info.mac), *((DOMAIN, ieee_hex) for ieee_hex in hub.devices)}
+    return {(DOMAIN, hub.info.mac), *((DOMAIN, hub.identity(device)) for device in hub.devices.values())}
