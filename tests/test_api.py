@@ -56,7 +56,7 @@ async def test_auth_ok_with_token(fake_hub: FakeHub, connect: ConnectFn) -> None
     client = await connect("s3cret")
     assert client.connected
     # signed in: a command other than auth is answered
-    assert (await client.request("status"))["sku"] == "wired"
+    assert (await client.request("status.get"))["sku"] == "wired"
 
 
 async def test_auth_failed_raises(fake_hub: FakeHub, connect: ConnectFn) -> None:
@@ -151,9 +151,9 @@ async def test_error_reply_raises_with_text(connect: ConnectFn) -> None:
 
 async def test_request_timeout_raises(fake_hub: FakeHub, connect: ConnectFn) -> None:
     client = await connect()
-    fake_hub.silent_cmds.add("status")
+    fake_hub.silent_cmds.add("status.get")
     with pytest.raises(HubError, match="status"):
-        await client.request("status", timeout=0.1)
+        await client.request("status.get", timeout=0.1)
     # the timed-out request leaves nothing behind: the next one is answered
     assert client.connected
     await client.request("ping")
@@ -217,8 +217,8 @@ async def test_close_listener_called_when_hub_drops(fake_hub: FakeHub, connect: 
 
 async def test_pending_request_fails_when_hub_drops(fake_hub: FakeHub, connect: ConnectFn) -> None:
     client = await connect()
-    fake_hub.silent_cmds.add("status")
-    pending = asyncio.create_task(client.request("status"))
+    fake_hub.silent_cmds.add("status.get")
+    pending = asyncio.create_task(client.request("status.get"))
     await asyncio.sleep(0.05)
     await fake_hub.drop_clients()
     with pytest.raises(HubError, match="closed"):
@@ -297,11 +297,11 @@ async def test_out_of_order_replies_reach_their_own_caller(fake_hub: FakeHub, co
 
 
 async def test_push_never_resolves_a_pending_request(fake_hub: FakeHub, connect: ConnectFn) -> None:
-    fake_hub.hold_cmds.add("status")
+    fake_hub.hold_cmds.add("status.get")
     client = await connect()
     got = asyncio.Event()
     client.add_push_listener(lambda event, data: got.set())
-    pending = asyncio.create_task(client.request("status"))
+    pending = asyncio.create_task(client.request("status.get"))
     await fake_hub.wait_held(1)
     # even a payload that looks like a reply (an id, ok) is data of a push, not an answer
     await fake_hub.push("attr.changed", {"id": 1, "ok": True, "data": {"fw": "pushed"}})

@@ -87,7 +87,7 @@ async def test_button_unavailable_while_the_hub_is_away(
     assert eid is not None
     hub = config_entry.runtime_data
     assert hass.states.get(eid).state != "unavailable"  # type: ignore[union-attr]
-    fake_hub.silent_cmds.add("status")  # the hub is back at once, but its snapshot never ends
+    fake_hub.silent_cmds.add("status.get")  # the hub is back at once, but its snapshot never ends
     await fake_hub.drop_clients()
     await until(lambda: not hub.connected)
     assert hass.states.get(eid).state == "unavailable"  # type: ignore[union-attr]

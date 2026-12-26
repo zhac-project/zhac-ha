@@ -283,7 +283,7 @@ class FakeHub:
         if cmd == "ping":
             self.pings += 1
             return {"pong": True, "uptime_s": int(time.monotonic() - self._started)}
-        if cmd == "status":
+        if cmd == "status.get":
             return {"data": self.status_data}
         if cmd == "net.status":
             self.net_status_reads += 1

@@ -284,7 +284,7 @@ class ZhacHub:
         try:
             net = await client.request("net.status")  # the MAC: the hub's identity, no snapshot without it
             try:
-                status = await client.request("status")
+                status = await client.request("status.get")
             except HubCommandError as err:  # firmware, SKU and target are only shown: unknown is fine
                 _LOGGER.debug("status: %s", err)
                 status = {}

@@ -66,7 +66,7 @@ async def test_hub_without_a_status_reply_sets_up_and_its_url_is_the_plain_host(
     setup_entry: SetupFn,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_hub.error_cmds["status"] = "oom"
+    fake_hub.error_cmds["status.get"] = "oom"
     monkeypatch.setattr("custom_components.zhac.DEFAULT_PORT", fake_hub.port)  # the port the hub serves on
     await setup_entry(config_entry)
     assert config_entry.state is ConfigEntryState.LOADED

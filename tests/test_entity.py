@@ -107,7 +107,7 @@ async def test_available_while_the_hub_is_linked_and_the_device_is_not_offline(
     await fake_hub.push("attr.bulk", [{"ieee": IEEE_A, "offline": False}])
     await until(lambda: hass.states.get(entity.entity_id).state == "True")  # type: ignore[union-attr]
 
-    fake_hub.silent_cmds.add("status")  # the hub is back at once, but its snapshot never ends
+    fake_hub.silent_cmds.add("status.get")  # the hub is back at once, but its snapshot never ends
     await fake_hub.drop_clients()
     await until(lambda: not hub.connected)
     assert hass.states.get(entity.entity_id).state == "unavailable"  # type: ignore[union-attr]

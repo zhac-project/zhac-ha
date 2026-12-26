@@ -490,7 +490,7 @@ async def test_a_token_refused_on_reconnect_works_once_the_lockout_is_over(
 
 async def test_a_refused_status_reply_leaves_fw_sku_and_target_unknown(fake_hub: FakeHub, start_hub: StartFn) -> None:
     fake_hub.devices[IEEE_A] = device_row(IEEE_A)
-    fake_hub.error_cmds["status"] = "oom"
+    fake_hub.error_cmds["status.get"] = "oom"
     hub = await start_hub()
     assert hub.info is not None
     assert (hub.info.mac, hub.info.fw, hub.info.sku, hub.info.target) == ("aa:bb:cc:dd:ee:ff", None, None, None)
