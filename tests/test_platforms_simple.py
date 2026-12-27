@@ -326,7 +326,7 @@ async def test_entities_unavailable_when_hub_drops(
     sensor, switch = entity_id(hass, "sensor", HEX_A, "temperature"), entity_id(hass, "switch", HEX_A, "state")
     assert (get_state(hass, sensor).state, get_state(hass, switch).state) == ("20", "on")
 
-    fake_hub.silent_cmds.add("status")  # the hub is back at once, but its snapshot never ends
+    fake_hub.silent_cmds.add("status.get")  # the hub is back at once, but its snapshot never ends
     await fake_hub.drop_clients()
     await until(lambda: not hub.connected)
     assert (get_state(hass, sensor).state, get_state(hass, switch).state) == ("unavailable", "unavailable")
