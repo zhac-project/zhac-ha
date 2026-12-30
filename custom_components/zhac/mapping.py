@@ -5,7 +5,8 @@
 A port of the hub's MQTT-discovery mapper (zhac-components ha_bridge/ha_discovery.cpp: read_expose, humanize, the class
 tables and build_device's compositions, in the same order), minus everything MQTT: topics, templates, availability and
 the payload cap. The decisions are the same, so a device looks the same through this integration as through MQTT
-discovery. Pure Python: no Home Assistant imports.
+discovery, but for one thing: a keypad's or lock's PIN is no entity here (is_pin). Pure Python: no Home Assistant
+imports.
 
 Compositions, in this order, each consuming the exposes it uses:
   climate  <- local_temperature + a writable heating setpoint (+ system_mode, preset, running_state, fan_mode)
@@ -59,6 +60,17 @@ _BINARY_CLASSES: tuple[tuple[str, str, bool], ...] = (
     ("tamper", "tamper", False),
     ("battery_low", "battery", False),
     ("vibration", "vibration", False),
+)
+
+# Keypad and lock PINs, which the hub pushes to its local clients with the press (zcl_attribute.h kZclSecretKeys).
+_PIN_KEYS = (
+    "action_code",
+    "pin_code",
+    "unlock_door",
+    "unlock_door_with_timeout",
+    "ephemeral_pin_code",
+    "admin_code",
+    "last_added_user_code",
 )
 
 # Home Assistant's own hvac mode words; anything else in a device's system_mode list cannot be a climate mode.
@@ -150,6 +162,13 @@ def _read_expose(o: Any) -> _Expose | None:
         vstep=_num(o.get("value_step")),
         value_on=o.get("value_on"),
         value_off=o.get("value_off"),
+    )
+
+
+def is_pin(key: Any) -> bool:
+    """zcl_attr_key_is_secret: a PIN's key itself, or on one endpoint (`<key>_<label>`, any label but an empty one)."""
+    return isinstance(key, str) and any(
+        key == pin or (key.startswith(f"{pin}_") and len(key) > len(pin) + 1) for pin in _PIN_KEYS
     )
 
 
@@ -514,8 +533,9 @@ def build_entities(exposes: list[Mapping[str, Any]]) -> list[EntitySpec]:
             use(power, modes)
 
     for e in ex:
-        # Write-only exposes (identify, effect triggers) have no state to show.
-        if e.used or not e.publishes:
+        # Write-only exposes (identify, effect triggers) have no state to show. A PIN must not become a state: Home
+        # Assistant keeps every state in its history.
+        if e.used or not e.publishes or is_pin(e.name):
             continue
         if (spec := _single(e)) is not None:
             out.append(spec)

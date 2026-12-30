@@ -798,6 +798,30 @@ def test_write_only_exposes_make_no_entity():
     assert build_entities([{"name": "ping", "type": "binary", "access": 0}]) == []
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "action_code",
+        "pin_code",
+        "unlock_door",
+        "unlock_door_with_timeout",
+        "ephemeral_pin_code",
+        "admin_code",
+        "last_added_user_code",
+        "pin_code_l1",  # on one endpoint
+    ],
+)
+def test_pins_make_no_entity(key: str):
+    # Home Assistant would keep the code in its history.
+    for type_, access in (("text", 1), ("text", 7), ("numeric", 1), ("numeric", 7)):
+        assert build_entities([{"name": key, "type": type_, "access": access}]) == []
+
+
+def test_keys_that_only_look_like_pins_keep_their_entity():
+    names = ["action_source_name", "pin_codes", "pin_code_"]
+    assert set(by_key([{"name": n, "type": "text", "access": 1} for n in names])) == set(names)
+
+
 def test_only_first_128_exposes_read():
     assert MAX_EXPOSES == 128
     # the registry's longest list (102) plus a supplement's 16 reaches HA whole

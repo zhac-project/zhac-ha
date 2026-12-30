@@ -80,6 +80,11 @@ A device that reports presses gets an **event** entity. In an automation, choose
 **Action** with the press you want (for example one named after the button). The same presses are on the event bus
 as `zhac_action`, with `device_id`, `ieee`, `key` and `action` in the event data.
 
+### PIN codes
+
+The PIN codes of keypads and locks are not shown in Home Assistant, because it would keep them in its history. Arming,
+disarming and unlocking still arrive as presses, without the code. Codes can't be set from Home Assistant either.
+
 ### Service `zhac.permit_join`
 
 Opens the Zigbee network so that new devices can join.
