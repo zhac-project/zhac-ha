@@ -1,1 +1,4 @@
+# Home Assistant's own version list for the release the next line tests against: change both together. Without it pip
+# takes newer packages than that release works with.
+-c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
 pytest-homeassistant-custom-component==0.13.375
