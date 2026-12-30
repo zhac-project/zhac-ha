@@ -27,6 +27,8 @@ an `## [Unreleased]` section accumulates work, and its contents become the relea
     hub's MQTT discovery (thermostat, light, cover, lock and fan are composed from several exposes; one light per
     channel). A device the hub reports as offline is unavailable. The state of a switch, light or cover follows the
     hub's report, never the command that was sent.
+  - **PIN codes stay out:** the codes of keypads and locks (`action_code`, `pin_code` and the like) make no entity,
+    since Home Assistant would keep them in its history. The press itself (arm, disarm, unlock) still arrives.
   - **Device triggers:** "Action" with the press as its subtype, for a device that reports presses (a remote, a
     button). Every press is also fired on the event bus as `zhac_action`.
   - **Service `zhac.permit_join`:** opens the Zigbee network for `duration` seconds (0 to 254, default 254; 0 closes

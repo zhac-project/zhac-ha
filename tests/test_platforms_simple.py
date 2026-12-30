@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from fake_hub import FakeHub, device_row, until
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -305,6 +306,24 @@ async def test_event_entity_fires_on_action_push(
     await fake_hub.push("attr.changed", {"ieee": IEEE_A, "key": "action", "value": "double"})
     await until(lambda: get_state(hass, event).attributes["event_type"] == "double")
     assert len(bus_events) == 3
+
+
+async def test_a_keypad_code_never_reaches_home_assistant(
+    hass: HomeAssistant, fake_hub: FakeHub, config_entry: MockConfigEntry, setup_entry: SetupFn
+) -> None:
+    exposes = [enum("action", ["disarm"]), {"name": "action_code", "type": "text", "access": 1}]
+    await start(fake_hub, config_entry, setup_entry, exposes, {"action": "", "action_code": "90817263"}, "Keypad")
+    bus_events = async_capture_events(hass, MATCH_ALL)
+    event = entity_id(hass, "event", HEX_A, "action")
+
+    await fake_hub.push("attr.changed", {"ieee": IEEE_A, "key": "action_code", "value": "90817264"})
+    await fake_hub.push("attr.changed", {"ieee": IEEE_A, "key": "action", "value": "disarm"})
+    await until(lambda: get_state(hass, event).attributes["event_type"] == "disarm")
+
+    seen = " ".join(str(state.as_dict()) for state in hass.states.async_all())
+    seen += " ".join(str(e.data) for e in bus_events)
+    assert "disarm" in seen  # the press itself is there
+    assert "90817263" not in seen and "90817264" not in seen
 
 
 async def test_entities_unavailable_when_hub_drops(
