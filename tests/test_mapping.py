@@ -808,6 +808,9 @@ def test_write_only_exposes_make_no_entity():
         "ephemeral_pin_code",
         "admin_code",
         "last_added_user_code",
+        "rfid_code",
+        "card_code",
+        "integration_code",
         "pin_code_l1",  # on one endpoint
     ],
 )

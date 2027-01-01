@@ -71,6 +71,9 @@ _PIN_KEYS = (
     "ephemeral_pin_code",
     "admin_code",
     "last_added_user_code",
+    "rfid_code",
+    "card_code",
+    "integration_code",
 )
 
 # Home Assistant's own hvac mode words; anything else in a device's system_mode list cannot be a climate mode.
